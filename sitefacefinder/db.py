@@ -1,0 +1,64 @@
+"""SQLite storage for searches, reference photos and matches."""
+
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+DB_PATH = DATA / "sitefacefinder.db"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS searches (
+    id INTEGER PRIMARY KEY,
+    start_url TEXT NOT NULL,
+    depth INTEGER NOT NULL,
+    page_limit INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'setup',  -- setup, running, done, cancelled, failed
+    pages_crawled INTEGER NOT NULL DEFAULT 0,
+    images_checked INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS photos (
+    id INTEGER PRIMARY KEY,
+    search_id INTEGER NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    faces TEXT,  -- JSON list of {bbox, embedding}; NULL when the file is not a readable image
+    chosen INTEGER  -- index into faces of the subject's face
+);
+CREATE TABLE IF NOT EXISTS matches (
+    id INTEGER PRIMARY KEY,
+    search_id INTEGER NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
+    image_url TEXT NOT NULL,
+    path TEXT,
+    score REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS match_pages (
+    match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+    page_url TEXT NOT NULL,
+    PRIMARY KEY (match_id, page_url)
+);
+"""
+
+
+@contextmanager
+def db():
+    con = sqlite3.connect(DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    try:
+        with con:
+            yield con
+    finally:
+        con.close()
+
+
+def init():
+    DATA.mkdir(exist_ok=True)
+    with db() as con:
+        con.executescript(SCHEMA)
+        # A search that was running when the server stopped cannot continue.
+        con.execute(
+            "UPDATE searches SET status = 'failed', error = 'The server stopped during the search.'"
+            " WHERE status = 'running'"
+        )

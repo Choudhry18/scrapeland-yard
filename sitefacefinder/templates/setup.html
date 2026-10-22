@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Reference photos</h2>
+<p class="muted">{{ search.start_url }} · depth {{ search.depth }} · page limit {{ search.page_limit }}</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<div class="grid">
+  {% for photo in photos %}
+  <div class="card">
+    <strong>Photo {{ loop.index }}</strong>
+    <img src="/files/{{ photo.path }}" alt="Reference photo {{ loop.index }}">
+    {% if photo.faces is none %}
+      <p class="problem">This file is not a readable image.</p>
+    {% elif not photo.faces %}
+      <p class="problem">No face found.</p>
+    {% else %}
+      {% if photo.faces|length > 1 %}<p>Select the face of the subject:</p>{% endif %}
+      <form method="post" action="/photos/{{ photo.id }}/choose" class="faces">
+        {% for face in photo.faces %}
+        <button name="face" value="{{ loop.index0 }}" class="{{ 'chosen' if photo.chosen == loop.index0 }}">
+          <img src="/photos/{{ photo.id }}/faces/{{ loop.index0 }}" alt="Face {{ loop.index }}">
+        </button>
+        {% endfor %}
+      </form>
+    {% endif %}
+    <form method="post" action="/photos/{{ photo.id }}/delete"><p><button>Remove</button></p></form>
+  </div>
+  {% endfor %}
+</div>
+
+{% if photos|length < max_photos %}
+<form method="post" action="/searches/{{ search.id }}/photos" enctype="multipart/form-data">
+  <label for="photos">Add photos</label>
+  <input type="file" id="photos" name="photos" accept="image/*" multiple required>
+  <button>Upload</button>
+</form>
+{% endif %}
+
+{% for problem in problems %}<p class="problem">{{ problem }}</p>{% endfor %}
+<form method="post" action="/searches/{{ search.id }}/start">
+  <p><button {{ 'disabled' if problems }}>Start search</button></p>
+</form>
+<form method="post" action="/searches/{{ search.id }}/delete"><button>Delete search</button></form>
+{% endblock %}

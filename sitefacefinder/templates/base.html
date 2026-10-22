@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>siteFaceFinder</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 1100px; margin: 0 auto; padding: 16px; line-height: 1.5; }
+  a { color: inherit; }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  input[type=url], input[type=number] { width: 100%; max-width: 480px; padding: 6px; }
+  button { padding: 6px 14px; cursor: pointer; }
+  .error, .problem { color: #c0392b; }
+  .muted { opacity: 0.7; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+  .card { border: 1px solid #8884; border-radius: 8px; padding: 8px; overflow-wrap: anywhere; }
+  .card img { width: 100%; border-radius: 4px; }
+  .faces { display: flex; gap: 8px; flex-wrap: wrap; }
+  .faces button { padding: 2px; border: 3px solid transparent; background: none; }
+  .faces button.chosen { border-color: #2e86de; }
+  .faces img { width: 72px; height: 72px; object-fit: cover; display: block; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid #8884; }
+</style>
+</head>
+<body>
+<h1><a href="/">siteFaceFinder</a></h1>
+{% block content %}{% endblock %}
+</body>
+</html>

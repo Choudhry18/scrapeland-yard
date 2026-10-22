@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>{{ search.start_url }}</h2>
+<p>
+  <strong id="status">{{ search.status }}</strong> ·
+  <span id="pages">{{ search.pages_crawled }}</span> pages ·
+  <span id="images">{{ search.images_checked }}</span> images checked ·
+  {{ matches|length }} matches
+</p>
+{% if search.error %}<p class="error">{{ search.error }}</p>{% endif %}
+
+{% if search.status == "running" %}
+<form method="post" action="/searches/{{ search.id }}/cancel"><button>Cancel</button></form>
+{% else %}
+<form method="post" action="/searches/{{ search.id }}/delete"><button>Delete search</button></form>
+{% endif %}
+
+<label for="cutoff">Minimum score: <span id="cutoff-value"></span> (<span id="shown"></span> shown)</label>
+<input type="range" id="cutoff" min="{{ floor }}" max="1" step="0.01" value="{{ cutoff }}">
+
+<div class="grid">
+  {% for m in matches %}
+  <div class="card" data-score="{{ m.score }}">
+    <a href="{{ m.image_url }}"><img src="/files/{{ m.path }}" alt="Match {{ loop.index }}" loading="lazy"></a>
+    <p><strong>Score {{ '%.2f'|format(m.score) }}</strong></p>
+    {% for page in (m.pages or '').split('\n') if page %}
+    <div><a href="{{ page }}">{{ page }}</a></div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+
+<script>
+  const slider = document.getElementById("cutoff");
+  const key = "cutoff-{{ search.id }}";
+  try { slider.value = sessionStorage.getItem(key) ?? slider.value; } catch {}
+
+  function filter() {
+    let shown = 0;
+    for (const card of document.querySelectorAll("[data-score]")) {
+      const visible = Number(card.dataset.score) >= Number(slider.value);
+      card.hidden = !visible;
+      shown += visible;
+    }
+    document.getElementById("cutoff-value").textContent = Number(slider.value).toFixed(2);
+    document.getElementById("shown").textContent = shown;
+    try { sessionStorage.setItem(key, slider.value); } catch {}
+  }
+  slider.addEventListener("input", filter);
+  filter();
+
+  {% if search.status == "running" %}
+  // Reload the page when a new match arrives or the search stops.
+  setInterval(async () => {
+    const s = await (await fetch("/searches/{{ search.id }}/status")).json();
+    document.getElementById("pages").textContent = s.pages_crawled;
+    document.getElementById("images").textContent = s.images_checked;
+    if (s.status !== "running" || s.matches !== {{ matches|length }}) location.reload();
+  }, 2000);
+  {% endif %}
+</script>
+{% endblock %}

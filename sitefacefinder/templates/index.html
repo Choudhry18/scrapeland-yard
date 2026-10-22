@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>New search</h2>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<form method="post" action="/searches" enctype="multipart/form-data">
+  <label for="start_url">Start URL</label>
+  <input type="url" id="start_url" name="start_url" placeholder="https://example.com" required>
+  <label for="depth">Depth (link hops from the start URL)</label>
+  <input type="number" id="depth" name="depth" value="1" min="0" required>
+  <label for="page_limit">Page limit</label>
+  <input type="number" id="page_limit" name="page_limit" value="200" min="1" required>
+  <label for="photos">Reference photos (1 to {{ max_photos }})</label>
+  <input type="file" id="photos" name="photos" accept="image/*" multiple required>
+  <p><button type="submit">Next</button></p>
+</form>
+
+{% if searches %}
+<h2>Past searches</h2>
+<table>
+  <tr><th>Start URL</th><th>Status</th><th>Matches</th><th>Created</th></tr>
+  {% for s in searches %}
+  <tr>
+    <td><a href="/searches/{{ s.id }}">{{ s.start_url }}</a></td>
+    <td>{{ s.status }}</td>
+    <td>{{ s.match_count }}</td>
+    <td class="muted">{{ s.created_at }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}
