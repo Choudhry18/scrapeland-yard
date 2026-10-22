@@ -26,4 +26,4 @@ These items are not necessary during development. Complete them before other peo
 - The crawler fetches plain HTML. For sites that load images with JavaScript, examine a headless browser, Browserbase, or Cloudflare Browser Run.
 - All face processing is local. A cloud face API can give better quality, but it sends face data to a third party.
 - The tool keeps a copy of each matched image. A delete policy is not decided yet.
-- The project has no tests yet. The cancel button is not tested.
+- The project has no automated tests yet.

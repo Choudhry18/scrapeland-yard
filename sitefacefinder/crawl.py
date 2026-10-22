@@ -1,10 +1,14 @@
 """Crawl one site and collect the images on each page."""
 
-from collections import deque
+import re
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
+
+MIN_SIDE = 80  # smaller images are icons and avatars, too small for reliable matching
+SKIP_EXTENSIONS = (".svg", ".gif")
+BATCH = 12  # pages that the crawler requests together
 
 
 def site_hosts(start_url: str) -> set[str]:
@@ -27,44 +31,63 @@ def largest_srcset(srcset: str) -> str | None:
     return best
 
 
+def too_small(img) -> bool:
+    for attr in ("width", "height"):
+        size = re.match(r"\s*(\d+)", img.get(attr) or "")
+        if size and int(size[1]) < MIN_SIDE:
+            return True
+    return False
+
+
 def page_images(soup: BeautifulSoup, page_url: str) -> list[str]:
     urls = []
     for img in soup.find_all("img"):
+        if too_small(img):
+            continue
         src = (img.get("srcset") and largest_srcset(img["srcset"])) or img.get("src")
         if src:
             urls.append(src)
     for meta in soup.find_all("meta", property="og:image"):
         if meta.get("content"):
             urls.append(meta["content"])
-    return [urljoin(page_url, u) for u in urls if not u.startswith("data:")]
+    urls = [urljoin(page_url, u) for u in urls if not u.startswith("data:")]
+    return [u for u in urls if not urlsplit(u).path.lower().endswith(SKIP_EXTENSIONS)]
 
 
-def crawl(client: httpx.Client, start_url: str, depth: int, page_limit: int, stop):
-    """Yield (page_url, image_urls) for each HTML page, breadth first."""
+def fetch_page(client: httpx.Client, url: str, hosts: set[str]):
+    """Return (page_url, soup), or None when the URL is not an HTML page on the site."""
+    try:
+        resp = client.get(url)
+    except httpx.HTTPError:
+        return None
+    if (
+        resp.status_code != 200
+        or "text/html" not in resp.headers.get("content-type", "")
+        or resp.url.host not in hosts  # a redirect left the site
+    ):
+        return None
+    return str(resp.url), BeautifulSoup(resp.text, "html.parser")
+
+
+def crawl(client: httpx.Client, pool, start_url: str, depth: int, page_limit: int, stop):
+    """Yield (page_url, image_urls) for each HTML page, one depth level at a time."""
     hosts = site_hosts(start_url)
-    queue = deque([(start_url, 0)])
-    seen = {start_url}
-    fetched = 0
-    while queue and fetched < page_limit and not stop.is_set():
-        url, hops = queue.popleft()
-        fetched += 1
-        try:
-            resp = client.get(url)
-        except httpx.HTTPError:
-            continue
-        if (
-            resp.status_code != 200
-            or "text/html" not in resp.headers.get("content-type", "")
-            or resp.url.host not in hosts  # a redirect left the site
-        ):
-            continue
-        page_url = str(resp.url)
-        soup = BeautifulSoup(resp.text, "html.parser")
-        yield page_url, page_images(soup, page_url)
-        if hops < depth:
-            for a in soup.find_all("a", href=True):
-                link = urldefrag(urljoin(page_url, a["href"])).url
-                parts = urlsplit(link)
-                if parts.scheme in ("http", "https") and parts.hostname in hosts and link not in seen:
-                    seen.add(link)
-                    queue.append((link, hops + 1))
+    level, seen, fetched = [start_url], {start_url}, 0
+    for hops in range(depth + 1):
+        next_level = []
+        while level and fetched < page_limit and not stop.is_set():
+            batch, level = level[: min(BATCH, page_limit - fetched)], level[BATCH:]
+            fetched += len(batch)
+            for result in pool.map(lambda url: fetch_page(client, url, hosts), batch):
+                if result is None:
+                    continue
+                page_url, soup = result
+                yield page_url, page_images(soup, page_url)
+                if hops < depth:
+                    for a in soup.find_all("a", href=True):
+                        link = urldefrag(urljoin(page_url, a["href"])).url
+                        parts = urlsplit(link)
+                        if parts.scheme in ("http", "https") and parts.hostname in hosts and link not in seen:
+                            seen.add(link)
+                            next_level.append(link)
+        level = next_level

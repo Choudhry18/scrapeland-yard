@@ -2,18 +2,21 @@
 
 import json
 import mimetypes
+import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import numpy as np
 
 from . import db, faces
-from .crawl import crawl
+from .crawl import MIN_SIDE, crawl
 
 REFERENCE_AGREEMENT = 0.35  # reference faces of one person score above this against each other
 MATCH_FLOOR = 0.25  # the lowest score that the tool keeps; the UI slider hides weaker matches
 DEFAULT_CUTOFF = 0.40
-MIN_SIDE = 80
+WORKERS = 6  # requests in parallel to one site
+BACKLOG = 32  # downloaded images that wait for face matching, at most
 
 _running: dict[int, threading.Event] = {}
 _lock = threading.Lock()
@@ -71,34 +74,78 @@ def cancel(search_id: int):
 
 
 def _run(search_id: int, refs: np.ndarray, stop: threading.Event):
+    # This thread crawls and downloads in parallel. One matcher thread checks the downloaded images.
+    lock = threading.Lock()
+    pages_of: dict[str, list[str]] = {}  # image URL -> pages that show it, until the check ends
+    match_of: dict[str, int | None] = {}  # image URL -> match id, after the check
+    backlog = threading.Semaphore(BACKLOG)
+    ready: queue.Queue = queue.Queue()
+    errors: list[str] = []
+
+    def matcher():
+        while (item := ready.get()) is not None:
+            url, future = item
+            match_id = None
+            try:
+                if not stop.is_set() and not future.cancelled() and future.exception() is None:
+                    match_id = _check_image(search_id, url, *future.result(), refs)
+            except Exception as e:
+                errors.append(str(e))
+                stop.set()
+            finally:
+                backlog.release()
+            with lock:
+                match_of[url] = match_id
+                pages = pages_of.pop(url)
+            if match_id is not None:
+                _add_pages(match_id, pages)
+
+    matcher_thread = threading.Thread(target=matcher, daemon=True)
+    matcher_thread.start()
     try:
         with db.db() as con:
             search = con.execute("SELECT * FROM searches WHERE id = ?", (search_id,)).fetchone()
-        seen: dict[str, int | None] = {}  # image URL -> match id
-        with httpx.Client(
-            follow_redirects=True, timeout=15, headers={"User-Agent": "siteFaceFinder/0.1"}
-        ) as client:
-            pages = crawl(client, search["start_url"], search["depth"], search["page_limit"], stop)
+        with (
+            httpx.Client(
+                follow_redirects=True,
+                timeout=15,
+                headers={"User-Agent": "siteFaceFinder/0.1"},
+                limits=httpx.Limits(max_connections=WORKERS),
+            ) as client,
+            ThreadPoolExecutor(WORKERS) as pool,
+        ):
+            pages = crawl(client, pool, search["start_url"], search["depth"], search["page_limit"], stop)
             for page_url, image_urls in pages:
-                for image_url in image_urls:
-                    if stop.is_set():
-                        break
-                    if image_url not in seen:
-                        seen[image_url] = _check_image(client, search_id, image_url, refs)
-                    if seen[image_url] is not None:
-                        with db.db() as con:
-                            con.execute(
-                                "INSERT OR IGNORE INTO match_pages VALUES (?, ?)",
-                                (seen[image_url], page_url),
-                            )
+                for url in image_urls:
+                    with lock:
+                        if url in pages_of:
+                            pages_of[url].append(page_url)
+                            continue
+                        new = url not in match_of
+                        if new:
+                            pages_of[url] = [page_url]
+                    if new:
+                        backlog.acquire()
+                        future = pool.submit(_download, client, url)
+                        future.add_done_callback(lambda f, url=url: ready.put((url, f)))
+                    elif match_of[url] is not None:
+                        _add_pages(match_of[url], [page_url])
                 with db.db() as con:
                     con.execute(
                         "UPDATE searches SET pages_crawled = pages_crawled + 1 WHERE id = ?",
                         (search_id,),
                     )
+                if stop.is_set():
+                    pool.shutdown(cancel_futures=True)
+                    break
         status, error = ("cancelled" if stop.is_set() else "done"), None
     except Exception as e:
         status, error = "failed", str(e)
+    # All downloads are complete or cancelled here, so the matcher has every image.
+    ready.put(None)
+    matcher_thread.join()
+    if errors:
+        status, error = "failed", errors[0]
     try:
         with db.db() as con:
             con.execute("UPDATE searches SET status = ?, error = ? WHERE id = ?", (status, error, search_id))
@@ -107,16 +154,24 @@ def _run(search_id: int, refs: np.ndarray, stop: threading.Event):
             _running.pop(search_id, None)
 
 
-def _check_image(client: httpx.Client, search_id: int, url: str, refs: np.ndarray) -> int | None:
+def _download(client: httpx.Client, url: str) -> tuple[bytes, str]:
+    resp = client.get(url)
+    resp.raise_for_status()
+    return resp.content, resp.headers.get("content-type", "")
+
+
+def _add_pages(match_id: int, pages: list[str]):
+    with db.db() as con:
+        con.executemany(
+            "INSERT OR IGNORE INTO match_pages VALUES (?, ?)", [(match_id, page) for page in pages]
+        )
+
+
+def _check_image(search_id: int, url: str, data: bytes, content_type: str, refs: np.ndarray) -> int | None:
     """Return the match id when the image shows the subject, else None."""
     with db.db() as con:
         con.execute("UPDATE searches SET images_checked = images_checked + 1 WHERE id = ?", (search_id,))
-    try:
-        resp = client.get(url)
-        resp.raise_for_status()
-    except httpx.HTTPError:
-        return None
-    img = faces.decode(resp.content)
+    img = faces.decode(data)
     if img is None or min(img.shape[:2]) < MIN_SIDE:
         return None
     found = faces.detect(img)
@@ -127,8 +182,7 @@ def _check_image(client: httpx.Client, search_id: int, url: str, refs: np.ndarra
     if score < MATCH_FLOOR:
         return None
 
-    content_type = resp.headers.get("content-type", "").split(";")[0]
-    ext = mimetypes.guess_extension(content_type) or ".jpg"
+    ext = mimetypes.guess_extension(content_type.split(";")[0]) or ".jpg"
     with db.db() as con:
         match_id = con.execute(
             "INSERT INTO matches (search_id, image_url, score) VALUES (?, ?, ?)",
@@ -137,5 +191,5 @@ def _check_image(client: httpx.Client, search_id: int, url: str, refs: np.ndarra
         path = f"searches/{search_id}/matches/{match_id}{ext}"
         con.execute("UPDATE matches SET path = ? WHERE id = ?", (path, match_id))
     (db.DATA / path).parent.mkdir(parents=True, exist_ok=True)
-    (db.DATA / path).write_bytes(resp.content)
+    (db.DATA / path).write_bytes(data)
     return match_id
