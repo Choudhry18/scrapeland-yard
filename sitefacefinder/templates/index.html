@@ -9,8 +9,14 @@
   <input type="number" id="depth" name="depth" value="1" min="0" required>
   <label for="page_limit">Page limit</label>
   <input type="number" id="page_limit" name="page_limit" value="200" min="1" required>
-  <label for="photos">Reference photos (1 to {{ max_photos }})</label>
-  <input type="file" id="photos" name="photos" accept="image/*" multiple required>
+  <p class="muted">Add reference photos, a prompt, or both. With both, an image must pass the two checks.</p>
+  <label for="photos">Reference photos (up to {{ max_photos }})</label>
+  <input type="file" id="photos" name="photos" accept="image/*" multiple>
+  <label for="prompt">Prompt</label>
+  <textarea id="prompt" name="prompt" rows="2" placeholder="A person who speaks at a podium"></textarea>
+  <p class="muted">The prompt check sends the images of the site to TypeSafe Jev. Reference photos stay on this computer.</p>
+  <label for="prompt_limit">Prompt check limit (images sent to Jev, at most)</label>
+  <input type="number" id="prompt_limit" name="prompt_limit" value="{{ prompt_limit }}" min="1" required>
   <p><button type="submit">Next</button></p>
 </form>
 
@@ -20,7 +26,7 @@
   <tr><th>Start URL</th><th>Status</th><th>Matches</th><th>Created</th></tr>
   {% for s in searches %}
   <tr>
-    <td><a href="/searches/{{ s.id }}">{{ s.start_url }}</a></td>
+    <td><a href="/searches/{{ s.id }}">{{ s.start_url }}</a>{% if s.prompt %}<div class="muted">{{ s.prompt }}</div>{% endif %}</td>
     <td>{{ s.status }}</td>
     <td>{{ s.match_count }}</td>
     <td class="muted">{{ s.created_at }}</td>

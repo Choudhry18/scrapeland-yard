@@ -9,17 +9,23 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import numpy as np
 
-from . import db, faces
+from . import db, faces, prompt
 from .crawl import MIN_SIDE, crawl
 
 REFERENCE_AGREEMENT = 0.35  # reference faces of one person score above this against each other
-MATCH_FLOOR = 0.25  # the lowest score that the tool keeps; the UI slider hides weaker matches
-DEFAULT_CUTOFF = 0.40
+FACE_FLOOR = 0.25  # the lowest face score that the tool keeps; the UI slider hides weaker matches
+FACE_CUTOFF = 0.40
+PROMPT_FLOOR = 0.20
+PROMPT_CUTOFF = 0.50
 WORKERS = 6  # requests in parallel to one site
-BACKLOG = 32  # downloaded images that wait for face matching, at most
+BACKLOG = 32  # downloaded images that wait for the checks, at most
 
 _running: dict[int, threading.Event] = {}
 _lock = threading.Lock()
+
+
+class PromptLimitReached(Exception):
+    pass
 
 
 def check_references(photos) -> tuple[np.ndarray | None, list[str]]:
@@ -56,7 +62,7 @@ def check_references(photos) -> tuple[np.ndarray | None, list[str]]:
     return (None if problems else refs), problems
 
 
-def start(search_id: int, refs: np.ndarray) -> str | None:
+def start(search_id: int, refs: np.ndarray | None) -> str | None:
     """Start the search. Return an error message when another search is running."""
     with _lock:
         if _running:
@@ -73,7 +79,7 @@ def cancel(search_id: int):
         stop.set()
 
 
-def _run(search_id: int, refs: np.ndarray, stop: threading.Event):
+def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
     # This thread crawls and downloads in parallel. One matcher thread checks the downloaded images.
     lock = threading.Lock()
     pages_of: dict[str, list[str]] = {}  # image URL -> pages that show it, until the check ends
@@ -81,6 +87,7 @@ def _run(search_id: int, refs: np.ndarray, stop: threading.Event):
     backlog = threading.Semaphore(BACKLOG)
     ready: queue.Queue = queue.Queue()
     errors: list[str] = []
+    limit_reached = threading.Event()
 
     def matcher():
         while (item := ready.get()) is not None:
@@ -88,7 +95,10 @@ def _run(search_id: int, refs: np.ndarray, stop: threading.Event):
             match_id = None
             try:
                 if not stop.is_set() and not future.cancelled() and future.exception() is None:
-                    match_id = _check_image(search_id, url, *future.result(), refs)
+                    match_id = _check_image(search_id, url, *future.result(), refs, search["prompt"])
+            except PromptLimitReached:
+                limit_reached.set()
+                stop.set()
             except Exception as e:
                 errors.append(str(e))
                 stop.set()
@@ -144,11 +154,17 @@ def _run(search_id: int, refs: np.ndarray, stop: threading.Event):
     # All downloads are complete or cancelled here, so the matcher has every image.
     ready.put(None)
     matcher_thread.join()
+    note = None
     if errors:
         status, error = "failed", errors[0]
+    elif limit_reached.is_set() and error is None:
+        status, note = "done", "Stopped at the prompt check limit."
     try:
         with db.db() as con:
-            con.execute("UPDATE searches SET status = ?, error = ? WHERE id = ?", (status, error, search_id))
+            con.execute(
+                "UPDATE searches SET status = ?, error = ?, note = ? WHERE id = ?",
+                (status, error, note, search_id),
+            )
     finally:
         with _lock:
             _running.pop(search_id, None)
@@ -167,26 +183,45 @@ def _add_pages(match_id: int, pages: list[str]):
         )
 
 
-def _check_image(search_id: int, url: str, data: bytes, content_type: str, refs: np.ndarray) -> int | None:
-    """Return the match id when the image shows the subject, else None."""
+def _check_image(
+    search_id: int, url: str, data: bytes, content_type: str, refs: np.ndarray | None, text: str | None
+) -> int | None:
+    """Return the match id when the image passes every check of the search, else None."""
     with db.db() as con:
         con.execute("UPDATE searches SET images_checked = images_checked + 1 WHERE id = ?", (search_id,))
     img = faces.decode(data)
     if img is None or min(img.shape[:2]) < MIN_SIDE:
         return None
-    found = faces.detect(img)
-    if not found:
-        return None
-    # The face data of people who do not match stays in memory only.
-    score = float((np.stack([emb for _, emb in found]) @ refs.T).max())
-    if score < MATCH_FLOOR:
-        return None
+    face_score = prompt_score = None
+    if refs is not None:
+        found = faces.detect(img)
+        if not found:
+            return None
+        # The face data of people who do not match stays in memory only.
+        face_score = float((np.stack([emb for _, emb in found]) @ refs.T).max())
+        if face_score < FACE_FLOOR:
+            return None
+    if text:
+        jpeg = prompt.prepare(img)
+        if jpeg is None:
+            return None
+        with db.db() as con:
+            reserved = con.execute(
+                "UPDATE searches SET prompt_checks = prompt_checks + 1"
+                " WHERE id = ? AND prompt_checks < prompt_limit",
+                (search_id,),
+            ).rowcount
+        if not reserved:
+            raise PromptLimitReached
+        prompt_score = prompt.score(jpeg, text)
+        if prompt_score < PROMPT_FLOOR:
+            return None
 
     ext = mimetypes.guess_extension(content_type.split(";")[0]) or ".jpg"
     with db.db() as con:
         match_id = con.execute(
-            "INSERT INTO matches (search_id, image_url, score) VALUES (?, ?, ?)",
-            (search_id, url, score),
+            "INSERT INTO matches (search_id, image_url, face_score, prompt_score) VALUES (?, ?, ?, ?)",
+            (search_id, url, face_score, prompt_score),
         ).lastrowid
         path = f"searches/{search_id}/matches/{match_id}{ext}"
         con.execute("UPDATE matches SET path = ? WHERE id = ?", (path, match_id))

@@ -1,0 +1,56 @@
+"""Prompt check with TypeSafe Jev. Only site images go to Jev, never reference photos."""
+
+import json
+import os
+import time
+
+import cv2
+import httpx
+
+URL = "https://api.typesafe.ai/v1/systemone"
+MODEL = "jev-1.14.0"  # a pinned version, so that the scores do not change when an alias moves
+MIN_SIDE, MAX_SIDE = 280, 1568  # Jev rejects an image with a side outside these limits
+RETRIES = 5
+
+
+def api_key() -> str | None:
+    return os.environ.get("TYPESAFE_API_KEY")
+
+
+def prepare(img) -> bytes | None:
+    """Return the image as a JPEG that Jev accepts, or None when the image is too small."""
+    # cv2.imdecode applies the EXIF orientation, so the pixels are already upright.
+    h, w = img.shape[:2]
+    if max(h, w) > MAX_SIDE:
+        scale = MAX_SIDE / max(h, w)
+        img = cv2.resize(img, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
+    if min(img.shape[:2]) < MIN_SIDE:
+        return None
+    return cv2.imencode(".jpg", img)[1].tobytes()
+
+
+def score(jpeg: bytes, prompt: str) -> float:
+    """Return the probability that the image shows what the prompt describes."""
+    request = {
+        "model": MODEL,
+        "state": {"photo": "sff-photo-asset", "prompt": prompt},
+        "assets": {"sff-photo-asset": {"type": "image", "part": "photo-file"}},
+        "questions": {
+            "shows": {"type": "noul", "instructions": "Does `photo` show what `prompt` describes?"}
+        },
+    }
+    for attempt in range(RETRIES):
+        resp = httpx.post(
+            URL,
+            headers={"Authorization": f"Bearer {api_key()}", "TypeSafe-Danger-Zone-Images": "true"},
+            files={
+                "request": (None, json.dumps(request), "application/json"),
+                "photo-file": ("photo.jpg", jpeg, "image/jpeg"),
+            },
+            timeout=60,
+        )
+        if resp.status_code not in (429, 529):  # rate limit and overload: wait and try again
+            break
+        time.sleep(2**attempt)
+    resp.raise_for_status()
+    return float(resp.json()["answers"]["shows"]["noul"])

@@ -1,8 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
-<h2>Reference photos</h2>
+<h2>{{ 'Reference photos' if search.face_check else 'Check the search' }}</h2>
 <p class="muted">{{ search.start_url }} · depth {{ search.depth }} · page limit {{ search.page_limit }}</p>
+{% if search.prompt %}<p>Prompt: {{ search.prompt }} <span class="muted">· prompt check limit {{ search.prompt_limit }}</span></p>{% endif %}
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+{% if search.face_check %}
 
 <div class="grid">
   {% for photo in photos %}
@@ -34,6 +37,7 @@
   <input type="file" id="photos" name="photos" accept="image/*" multiple required>
   <button>Upload</button>
 </form>
+{% endif %}
 {% endif %}
 
 {% for problem in problems %}<p class="problem">{{ problem }}</p>{% endfor %}

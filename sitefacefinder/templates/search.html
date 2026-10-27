@@ -5,9 +5,12 @@
   <strong id="status">{{ search.status }}</strong> ·
   <span id="pages">{{ search.pages_crawled }}</span> pages ·
   <span id="images">{{ search.images_checked }}</span> images checked ·
+  {% if search.prompt %}<span id="prompt-checks">{{ search.prompt_checks }}</span> sent to Jev ·{% endif %}
   {{ matches|length }} matches
 </p>
+{% if search.prompt %}<p>Prompt: {{ search.prompt }}</p>{% endif %}
 {% if search.error %}<p class="error">{{ search.error }}</p>{% endif %}
+{% if search.note %}<p>{{ search.note }}</p>{% endif %}
 
 {% if search.status == "running" %}
 <form method="post" action="/searches/{{ search.id }}/cancel"><button>Cancel</button></form>
@@ -15,14 +18,20 @@
 <form method="post" action="/searches/{{ search.id }}/delete"><button>Delete search</button></form>
 {% endif %}
 
-<label for="cutoff">Minimum score: <span id="cutoff-value"></span> (<span id="shown"></span> shown)</label>
-<input type="range" id="cutoff" min="{{ floor }}" max="1" step="0.01" value="{{ cutoff }}">
+{% for name, label, floor, cutoff in sliders %}
+<label for="{{ name }}-cutoff">{{ label }}: <span id="{{ name }}-cutoff-value"></span></label>
+<input type="range" id="{{ name }}-cutoff" data-score-name="{{ name }}" min="{{ floor }}" max="1" step="0.01" value="{{ cutoff }}">
+{% endfor %}
+<p><span id="shown"></span> of {{ matches|length }} shown</p>
 
 <div class="grid">
   {% for m in matches %}
-  <div class="card" data-score="{{ m.score }}">
+  <div class="card" data-face="{{ m.face_score }}" data-prompt="{{ m.prompt_score }}">
     <a href="{{ m.image_url }}"><img src="/files/{{ m.path }}" alt="Match {{ loop.index }}" loading="lazy"></a>
-    <p><strong>Score {{ '%.2f'|format(m.score) }}</strong></p>
+    <p><strong>
+      {% if m.face_score is not none %}Face {{ '%.2f'|format(m.face_score) }}{% endif %}
+      {% if m.prompt_score is not none %}Prompt {{ '%.2f'|format(m.prompt_score) }}{% endif %}
+    </strong></p>
     {% for page in (m.pages or '').split('\n') if page %}
     <div><a href="{{ page }}">{{ page }}</a></div>
     {% endfor %}
@@ -31,22 +40,27 @@
 </div>
 
 <script>
-  const slider = document.getElementById("cutoff");
-  const key = "cutoff-{{ search.id }}";
-  try { slider.value = sessionStorage.getItem(key) ?? slider.value; } catch {}
+  const sliders = [...document.querySelectorAll("[data-score-name]")];
+  const key = (slider) => `${slider.id}-{{ search.id }}`;
+  for (const slider of sliders) {
+    try { slider.value = sessionStorage.getItem(key(slider)) ?? slider.value; } catch {}
+    slider.addEventListener("input", filter);
+  }
 
+  // A match is visible when each of its scores is at or above the cutoff of that check.
   function filter() {
     let shown = 0;
-    for (const card of document.querySelectorAll("[data-score]")) {
-      const visible = Number(card.dataset.score) >= Number(slider.value);
+    for (const card of document.querySelectorAll(".card")) {
+      const visible = sliders.every((s) => Number(card.dataset[s.dataset.scoreName]) >= Number(s.value));
       card.hidden = !visible;
       shown += visible;
     }
-    document.getElementById("cutoff-value").textContent = Number(slider.value).toFixed(2);
+    for (const slider of sliders) {
+      document.getElementById(`${slider.id}-value`).textContent = Number(slider.value).toFixed(2);
+      try { sessionStorage.setItem(key(slider), slider.value); } catch {}
+    }
     document.getElementById("shown").textContent = shown;
-    try { sessionStorage.setItem(key, slider.value); } catch {}
   }
-  slider.addEventListener("input", filter);
   filter();
 
   {% if search.status == "running" %}
@@ -55,6 +69,8 @@
     const s = await (await fetch("/searches/{{ search.id }}/status")).json();
     document.getElementById("pages").textContent = s.pages_crawled;
     document.getElementById("images").textContent = s.images_checked;
+    const sent = document.getElementById("prompt-checks");
+    if (sent) sent.textContent = s.prompt_checks;
     if (s.status !== "running" || s.matches !== {{ matches|length }}) location.reload();
   }, 2000);
   {% endif %}
