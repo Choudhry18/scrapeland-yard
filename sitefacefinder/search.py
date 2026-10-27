@@ -18,6 +18,7 @@ FACE_CUTOFF = 0.40
 PROMPT_FLOOR = 0.20
 PROMPT_CUTOFF = 0.50
 WORKERS = 6  # requests in parallel to one site
+MATCHERS = 6  # images checked in parallel, so that the Jev calls overlap; the face model takes one at a time
 BACKLOG = 32  # downloaded images that wait for the checks, at most
 
 _running: dict[int, threading.Event] = {}
@@ -80,7 +81,7 @@ def cancel(search_id: int):
 
 
 def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
-    # This thread crawls and downloads in parallel. One matcher thread checks the downloaded images.
+    # This thread crawls and downloads in parallel. The matcher threads check the downloaded images.
     lock = threading.Lock()
     pages_of: dict[str, list[str]] = {}  # image URL -> pages that show it, until the check ends
     match_of: dict[str, int | None] = {}  # image URL -> match id, after the check
@@ -110,8 +111,9 @@ def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
             if match_id is not None:
                 _add_pages(match_id, pages)
 
-    matcher_thread = threading.Thread(target=matcher, daemon=True)
-    matcher_thread.start()
+    matchers = [threading.Thread(target=matcher, daemon=True) for _ in range(MATCHERS)]
+    for thread in matchers:
+        thread.start()
     try:
         with db.db() as con:
             search = con.execute("SELECT * FROM searches WHERE id = ?", (search_id,)).fetchone()
@@ -151,9 +153,11 @@ def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
         status, error = ("cancelled" if stop.is_set() else "done"), None
     except Exception as e:
         status, error = "failed", str(e)
-    # All downloads are complete or cancelled here, so the matcher has every image.
-    ready.put(None)
-    matcher_thread.join()
+    # All downloads are complete or cancelled here, so the matchers have every image.
+    for thread in matchers:
+        ready.put(None)
+    for thread in matchers:
+        thread.join()
     note = None
     if errors:
         status, error = "failed", errors[0]
