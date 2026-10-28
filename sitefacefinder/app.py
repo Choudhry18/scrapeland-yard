@@ -168,6 +168,7 @@ def search_status(search_id: int):
         "pages_crawled": s["pages_crawled"],
         "images_checked": s["images_checked"],
         "prompt_checks": s["prompt_checks"],
+        "source": s["source"],
         "matches": count,
     }
 

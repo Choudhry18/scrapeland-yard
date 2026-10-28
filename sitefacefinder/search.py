@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import numpy as np
 
-from . import db, faces, prompt
+from . import db, faces, gallery, prompt
 from .crawl import MIN_SIDE, crawl
 
 REFERENCE_AGREEMENT = 0.35  # reference faces of one person score above this against each other
@@ -121,13 +121,12 @@ def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
             httpx.Client(
                 follow_redirects=True,
                 timeout=15,
-                headers={"User-Agent": "siteFaceFinder/0.1"},
+                headers={"User-Agent": "siteFaceFinder/0.1 (+https://github.com/Choudhry18/siteFaceFinder)"},
                 limits=httpx.Limits(max_connections=WORKERS),
             ) as client,
             ThreadPoolExecutor(WORKERS) as pool,
         ):
-            pages = crawl(client, pool, search["start_url"], search["depth"], search["page_limit"], stop)
-            for page_url, image_urls in pages:
+            for page_url, image_urls in _pages(client, pool, search, stop):
                 for url in image_urls:
                     with lock:
                         if url in pages_of:
@@ -172,6 +171,29 @@ def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
     finally:
         with _lock:
             _running.pop(search_id, None)
+
+
+def _pages(client: httpx.Client, pool, search, stop: threading.Event):
+    """Yield (page_url, image_urls). Use gallery-dl when it knows the site and finds images, else crawl."""
+    url = search["start_url"]
+    note = None
+    if gallery.supports(url):
+        found, errors = False, []
+        for page in gallery.images(url, search["page_limit"], stop, errors):
+            if not found:
+                found = True
+                _set_source(search["id"], "gallery-dl")
+            yield page
+        if found or stop.is_set():
+            return
+        note = f"crawler; gallery-dl found no images ({errors[-1] if errors else 'no error message'})"
+    _set_source(search["id"], note or "crawler")
+    yield from crawl(client, pool, url, search["depth"], search["page_limit"], stop)
+
+
+def _set_source(search_id: int, source: str):
+    with db.db() as con:
+        con.execute("UPDATE searches SET source = ? WHERE id = ?", (source, search_id))
 
 
 def _download(client: httpx.Client, url: str) -> tuple[bytes, str]:

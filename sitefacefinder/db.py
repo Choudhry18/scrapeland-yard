@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS searches (
     status TEXT NOT NULL DEFAULT 'setup',  -- setup, running, done, cancelled, failed
     pages_crawled INTEGER NOT NULL DEFAULT 0,
     images_checked INTEGER NOT NULL DEFAULT 0,
+    source TEXT,  -- "gallery-dl" or "crawler", with a note when gallery-dl found nothing
     error TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -75,7 +76,7 @@ def migrate(con):
     """Bring a database from before the prompt check up to the current schema."""
     columns = {row["name"] for row in con.execute("PRAGMA table_info(searches)")}
     for column in ("face_check INTEGER NOT NULL DEFAULT 1", "prompt TEXT", "prompt_limit INTEGER",
-                   "prompt_checks INTEGER NOT NULL DEFAULT 0", "note TEXT"):
+                   "prompt_checks INTEGER NOT NULL DEFAULT 0", "note TEXT", "source TEXT"):
         if column.split()[0] not in columns:
             con.execute(f"ALTER TABLE searches ADD COLUMN {column}")
     if "score" in {row["name"] for row in con.execute("PRAGMA table_info(matches)")}:

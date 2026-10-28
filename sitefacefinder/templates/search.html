@@ -7,6 +7,7 @@
   <span id="images">{{ search.images_checked }}</span> images checked ·
   {% if search.prompt %}<span id="prompt-checks">{{ search.prompt_checks }}</span> sent to Jev ·{% endif %}
   {{ matches|length }} matches
+  <span id="source">{% if search.source %}· source: {{ search.source }}{% endif %}</span>
 </p>
 {% if search.prompt %}<p>Prompt: {{ search.prompt }}</p>{% endif %}
 {% if search.error %}<p class="error">{{ search.error }}</p>{% endif %}
@@ -71,6 +72,7 @@
     document.getElementById("images").textContent = s.images_checked;
     const sent = document.getElementById("prompt-checks");
     if (sent) sent.textContent = s.prompt_checks;
+    document.getElementById("source").textContent = s.source ? "· source: " + s.source : "";
     if (s.status !== "running" || s.matches !== {{ matches|length }}) location.reload();
   }, 2000);
   {% endif %}

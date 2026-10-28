@@ -15,6 +15,32 @@ You must have [uv](https://docs.astral.sh/uv/) on your computer.
 
 The first search downloads the InsightFace `buffalo_l` models (approximately 280 MB) to `~/.insightface`. The tool keeps searches, reference photos, and matched images in the `data/` folder. Git ignores this folder.
 
+## How the tool finds images
+
+The tool has two image sources and picks one per search.
+
+1. [gallery-dl](https://github.com/mikf/gallery-dl), when it has an extractor for the start URL. This covers Instagram, X, Reddit, Flickr, Wikimedia Commons, and many other sites. gallery-dl talks to each site's API and does not need a browser. The depth setting has no effect here. The page limit counts posts.
+2. The custom crawler, for every other site, and when gallery-dl finds no images at the start URL. The crawler follows links on the site to the given depth and collects `<img>` and `og:image` tags.
+
+The search page shows which source ran.
+
+### Sites that need a login, such as Instagram
+
+gallery-dl reads its own configuration file, `~/.config/gallery-dl/config.json`. Put the login cookies and the request delay there. The tool does not override these settings. An example that reads the cookies from Chrome and waits between requests:
+
+```json
+{
+  "extractor": {
+    "instagram": {
+      "cookies": ["chrome"],
+      "sleep-request": [3.0, 6.0]
+    }
+  }
+}
+```
+
+Run `uv run gallery-dl --config-create` to create the file, and `uv run gallery-dl --no-download --print "{extension}" <url>` to test a URL by hand. Automated access with your own account is against the terms of most social sites, and the site can restrict the account. Keep the delays long and the number of accounts small.
+
 ## Before you deploy
 
 These items are not necessary during development. Complete them before other people can use the tool.
@@ -27,7 +53,7 @@ These items are not necessary during development. Complete them before other peo
 ## Notes for later
 
 - The crawler collects images from `<img>` tags and `og:image` tags only. Other image sources, such as CSS backgrounds, can come later.
-- The crawler fetches plain HTML. For sites that load images with JavaScript, examine a headless browser, Browserbase, or Cloudflare Browser Run.
+- The crawler fetches plain HTML. For sites that load images with JavaScript and that gallery-dl does not support, examine a headless browser, Browserbase, or Cloudflare Browser Run.
 - All face processing is local. A cloud face API can give better quality, but it sends face data to a third party.
 - The prompt check sends the images of the site to Jev. It never sends reference photos or face data. Jev image input is experimental.
 - The prompt check skips images with a side shorter than 280 pixels, because Jev does not accept them.
