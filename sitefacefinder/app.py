@@ -4,7 +4,7 @@ import json
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import cv2
 from dotenv import load_dotenv
@@ -13,7 +13,8 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import db, faces, prompt, search
+from . import db, faces, phone, prompt, search
+from .iphone import NOT_PLUGGED_IN, PhoneError
 
 load_dotenv()  # reads TYPESAFE_API_KEY from the .env file of the project, if one exists
 
@@ -244,3 +245,176 @@ def delete_search(search_id: int):
         con.execute("DELETE FROM searches WHERE id = ?", (search_id,))
     shutil.rmtree(db.DATA / "searches" / str(search_id), ignore_errors=True)
     return redirect("/")
+
+
+def phone_redirect(**params):
+    return redirect("/phone?" + urlencode({k: v for k, v in params.items() if v}))
+
+
+@app.get("/phone")
+def phone_page(request: Request, error: str | None = None, result: str | None = None, ask: bool = False):
+    st = phone.status()
+    filters = phone.read_filters(request.query_params)
+    chosen = [int(t) for t in request.query_params.getlist("tag") if t.isdigit()]
+    info, scan, photos, albums = None, None, [], set()
+    with db.db() as con:
+        tags = con.execute("SELECT * FROM tags WHERE NOT archived ORDER BY id").fetchall()
+        if st["serial"]:
+            info = con.execute("SELECT * FROM phones WHERE serial = ?", (st["serial"],)).fetchone()
+            scan = con.execute(
+                "SELECT * FROM scans WHERE phone = ? ORDER BY id DESC LIMIT 1", (st["serial"],)
+            ).fetchone()
+            scores: dict[int, dict[int, float]] = {}
+            for s in con.execute(
+                "SELECT s.* FROM tag_scores s JOIN phone_photos p ON p.id = s.photo_id WHERE p.phone = ?",
+                (st["serial"],),
+            ):
+                scores.setdefault(s["photo_id"], {})[s["tag_id"]] = s["score"]
+            photos = [
+                {**dict(r), "scores": scores.get(r["id"], {})}
+                for r in con.execute(
+                    "SELECT * FROM phone_photos WHERE phone = ? ORDER BY taken DESC", (st["serial"],)
+                )
+                if phone.meta_ok(r, filters) and phone.faces_ok(r, filters)
+            ]
+            for (names,) in con.execute(
+                "SELECT DISTINCT albums FROM phone_photos WHERE phone = ? AND albums IS NOT NULL", (st["serial"],)
+            ):
+                albums.update(json.loads(names))
+    return templates.TemplateResponse(
+        request,
+        "phone.html",
+        {
+            "status": st,
+            "info": info,
+            "scan": scan,
+            "cost": scan and scan["tokens"] * phone.PRICE,
+            "tags": tags,
+            "chosen": chosen,
+            "filters": filters,
+            "narrowed": bool(filters or chosen),
+            "photos": photos,
+            "albums": sorted(albums),
+            "cutoff": phone.CUTOFF,
+            "jev_limit": phone.JEV_LIMIT,
+            "error": error,
+            "result": result,
+            "ask": ask,
+        },
+    )
+
+
+@app.get("/phone/status")
+def phone_status():
+    st = phone.status()
+    with db.db() as con:
+        scan = st["serial"] and con.execute(
+            "SELECT status, photos_checked, photos_total, jev_calls FROM scans WHERE phone = ? ORDER BY id DESC LIMIT 1",
+            (st["serial"],),
+        ).fetchone()
+    return {"name": st["name"], "scan": dict(scan) if scan else None}
+
+
+@app.post("/phone/scan")
+async def start_scan(request: Request):
+    form = await request.form()
+    st = phone.status()
+    limit = form.get("jev_limit", "")
+    if not st["serial"]:
+        return phone_redirect(error=NOT_PLUGGED_IN)
+    if not limit.isdigit() or int(limit) < 1:
+        return phone_redirect(error="Enter a Jev call limit of 1 or more.")
+    with db.db() as con:
+        uses_jev = con.execute("SELECT 1 FROM tags WHERE enabled AND NOT archived AND prompt IS NOT NULL").fetchone()
+    if uses_jev and not prompt.api_key():
+        return phone_redirect(error="Put TYPESAFE_API_KEY in the .env file and start the server again, to use Jev tags.")
+    error = phone.start(st["serial"], st["name"], phone.read_filters(form), int(limit))
+    return phone_redirect(error=error)
+
+
+@app.post("/phone/scan/{scan_id}/stop")
+def stop_scan(scan_id: int):
+    phone.stop(scan_id)
+    return phone_redirect()
+
+
+@app.post("/phone/tags")
+def add_tag(name: str = Form(), text: str = Form(alias="prompt")):
+    if not name.strip() or not text.strip():
+        return phone_redirect(error="A tag needs a name and a prompt.")
+    with db.db() as con:
+        con.execute("INSERT INTO tags (name, prompt) VALUES (?, ?)", (name.strip(), text.strip()))
+    return phone_redirect()
+
+
+@app.post("/phone/tags/{tag_id}/toggle")
+def toggle_tag(tag_id: int):
+    with db.db() as con:
+        con.execute("UPDATE tags SET enabled = NOT enabled WHERE id = ? AND NOT archived", (tag_id,))
+    return phone_redirect()
+
+
+@app.post("/phone/tags/{tag_id}/edit")
+def edit_tag(tag_id: int, text: str = Form(alias="prompt")):
+    with db.db() as con:
+        tag = con.execute("SELECT * FROM tags WHERE id = ? AND NOT archived", (tag_id,)).fetchone()
+        if tag is None or tag["prompt"] is None:
+            raise HTTPException(404)
+        if text.strip() and text.strip() != tag["prompt"]:
+            # A changed prompt is a new tag. The old tag keeps its scores in the archive.
+            con.execute("UPDATE tags SET archived = 1 WHERE id = ?", (tag_id,))
+            con.execute(
+                "INSERT INTO tags (name, prompt, enabled) VALUES (?, ?, ?)", (tag["name"], text.strip(), tag["enabled"])
+            )
+    return phone_redirect()
+
+
+@app.get("/phone/photos/{photo_id}/preview")
+def photo_preview(photo_id: int):
+    with db.db() as con:
+        row = con.execute("SELECT key FROM phone_photos WHERE id = ?", (photo_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404)
+    try:
+        jpeg = phone.preview(row["key"], phone.REVIEW_PREVIEW)
+    except PhoneError:
+        raise HTTPException(404) from None
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/phone/delete")
+def delete_phone_photos(photo: list[int] = Form([]), confirm_count: str = Form("")):
+    st = phone.status()
+    if not st["serial"]:
+        return phone_redirect(error=NOT_PLUGGED_IN)
+    with db.db() as con:
+        info = con.execute("SELECT * FROM phones WHERE serial = ?", (st["serial"],)).fetchone()
+    mode = info["recently_deleted"] if info else None
+    if not photo:
+        return phone_redirect(error="Select the photos to delete.")
+    if mode is None and len(photo) != 1:
+        return phone_redirect(error="The first delete on a phone is a test with one photo. Select one photo.")
+    if mode == 0 and confirm_count != str(len(photo)):
+        return phone_redirect(error="Deletes on this phone are permanent. Type the number of photos to confirm.")
+    try:
+        done = phone.delete(st["serial"], photo)
+    except PhoneError as e:
+        return phone_redirect(error=str(e))
+    text = f"Deleted {done['deleted']} photos."
+    if done["missing"]:
+        text += f" Not on the phone now: {', '.join(done['missing'])}."
+    if done["failed"]:
+        text += f" The phone did not delete: {', '.join(done['failed'])}."
+    return phone_redirect(result=text, ask=int(mode is None and done["deleted"] == 1))
+
+
+@app.post("/phone/recently-deleted")
+def set_recently_deleted(answer: str = Form()):
+    st = phone.status()
+    if not st["serial"] or answer not in ("yes", "no"):
+        return phone_redirect(error=NOT_PLUGGED_IN)
+    with db.db() as con:
+        con.execute(
+            "UPDATE phones SET recently_deleted = ? WHERE serial = ?", (int(answer == "yes"), st["serial"])
+        )
+    return phone_redirect()

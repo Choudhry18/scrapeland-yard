@@ -12,6 +12,8 @@ dependencies = [
     "numpy>=2.5.4",
     "onnxruntime>=1.31.0",
     "opencv-python-headless>=5.0.0.93",
+    "pyobjc-framework-cocoa>=13.0 ; sys_platform == 'darwin'",
+    "pyobjc-framework-imagecapturecore>=13.0 ; sys_platform == 'darwin'",
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.32",
     "uvicorn[standard]>=0.54.0",

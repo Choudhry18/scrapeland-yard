@@ -15,6 +15,18 @@ You must have [uv](https://docs.astral.sh/uv/) on your computer.
 
 The first search downloads the InsightFace `buffalo_l` models (approximately 280 MB) to `~/.insightface`. The tool keeps searches, reference photos, and matched images in the `data/` folder. Git ignores this folder.
 
+## Clean the photos on an iPhone
+
+The Phone page sorts and cleans the photos on an iPhone. `docs/phone-cleaner.md` gives the design.
+
+1. Connect the iPhone to the Mac with a USB cable.
+2. Unlock the iPhone. If the iPhone asks "Trust This Computer?", tap Trust.
+3. Open http://127.0.0.1:8000/phone and click Scan.
+
+The Phone page needs `afcclient` from libimobiledevice (`brew install libimobiledevice`). The tool uses it to read a copy of the Photos database of the phone, for favorites, albums, and screenshots. Without it, the scan still runs, but screenshots are a guess and the favorites and album filters do not work.
+
+The tool gets small previews from the phone. It does not copy the photos to the Mac. It sends the previews to TypeSafe Jev for the tags that use Jev. The first delete on each phone is a test with one photo.
+
 ## How the tool finds images
 
 The tool has two image sources and picks one per search.
@@ -59,4 +71,4 @@ These items are not necessary during development. Complete them before other peo
 - The prompt check skips images with a side shorter than 280 pixels, because Jev does not accept them.
 - The default prompt check limit is 500 images. Change it when the Jev prices are known.
 - The tool keeps a copy of each matched image. A delete policy is not decided yet.
-- The only automated check is `uv run python -m tests.check_prompt`.
+- The automated checks are `uv run python -m tests.check_prompt` and `uv run python -m tests.check_phone`.

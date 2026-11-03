@@ -1,4 +1,4 @@
-"""Prompt check with TypeSafe Jev. Only site images go to Jev, never reference photos."""
+"""Prompt check with TypeSafe Jev. Only site images and phone previews go to Jev, never reference photos."""
 
 import json
 import os
@@ -31,12 +31,18 @@ def prepare(img) -> bytes | None:
 
 def score(jpeg: bytes, prompt: str) -> float:
     """Return the probability that the image shows what the prompt describes."""
+    return ask(jpeg, {"": prompt})[0][""]
+
+
+def ask(jpeg: bytes, prompts: dict[str, str]) -> tuple[dict[str, float], int]:
+    """Ask one yes/no question for each prompt in one request. Return the scores and the input tokens."""
     request = {
         "model": MODEL,
-        "state": {"photo": "sff-photo-asset", "prompt": prompt},
+        "state": {"photo": "sff-photo-asset", **{f"prompt{k}": p for k, p in prompts.items()}},
         "assets": {"sff-photo-asset": {"type": "image", "part": "photo-file"}},
         "questions": {
-            "shows": {"type": "noul", "instructions": "Does `photo` show what `prompt` describes?"}
+            f"shows{k}": {"type": "noul", "instructions": f"Does `photo` show what `prompt{k}` describes?"}
+            for k in prompts
         },
     }
     for attempt in range(RETRIES):
@@ -53,4 +59,6 @@ def score(jpeg: bytes, prompt: str) -> float:
             break
         time.sleep(2**attempt)
     resp.raise_for_status()
-    return float(resp.json()["answers"]["shows"]["noul"])
+    body = resp.json()
+    tokens = int((body.get("usage") or {}).get("input_tokens") or 0)
+    return {k: float(body["answers"][f"shows{k}"]["noul"]) for k in prompts}, tokens

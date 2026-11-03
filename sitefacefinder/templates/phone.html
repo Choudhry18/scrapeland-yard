@@ -1,0 +1,196 @@
+{% extends "base.html" %}
+
+{% macro filter_fields(f) %}
+<label>Faces
+  <select name="faces">
+    <option value="">With or without faces</option>
+    <option value="none" {% if f.get('faces') == 'none' %}selected{% endif %}>No faces</option>
+    <option value="any" {% if f.get('faces') == 'any' %}selected{% endif %}>Faces</option>
+  </select>
+</label>
+<label>Screenshots
+  <select name="screenshots">
+    <option value="">Screenshots and photos</option>
+    <option value="only" {% if f.get('screenshots') == 'only' %}selected{% endif %}>Screenshots only</option>
+    <option value="exclude" {% if f.get('screenshots') == 'exclude' %}selected{% endif %}>No screenshots</option>
+  </select>
+</label>
+<label>Favorites
+  <select name="favorites">
+    <option value="">Favorites and other photos</option>
+    <option value="only" {% if f.get('favorites') == 'only' %}selected{% endif %}>Favorites only</option>
+    <option value="exclude" {% if f.get('favorites') == 'exclude' %}selected{% endif %}>No favorites</option>
+  </select>
+</label>
+<label>Album <input name="album" list="albums" value="{{ f.get('album', '') }}" placeholder="Any album"></label>
+<label>Taken from <input type="date" name="from" value="{{ f.get('from', '') }}"></label>
+<label>Taken to <input type="date" name="to" value="{{ f.get('to', '') }}"></label>
+{% endmacro %}
+
+{% block content %}
+<datalist id="albums">{% for a in albums %}<option value="{{ a }}">{% endfor %}</datalist>
+<h2>Phone</h2>
+<p id="phone-status">{% if status.name %}{{ status.name }} is plugged in.{% else %}No iPhone is plugged in.{% endif %}</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if result %}<p><strong>{{ result }}</strong></p>{% endif %}
+
+{% if ask %}
+<p>Look in Recently Deleted on the phone. Is the photo there?</p>
+<form method="post" action="/phone/recently-deleted" style="display:inline"><button name="answer" value="yes">Yes, it is in Recently Deleted</button></form>
+<form method="post" action="/phone/recently-deleted" style="display:inline"><button name="answer" value="no">No, the delete is permanent</button></form>
+{% endif %}
+
+<h3>Scan</h3>
+{% if scan %}
+<p>
+  Last scan: <strong id="scan-status">{{ scan.status }}</strong> ·
+  <span id="scan-checked">{{ scan.photos_checked }}</span> of <span id="scan-total">{{ scan.photos_total or '?' }}</span> photos ·
+  <span id="scan-calls">{{ scan.jev_calls }}</span> Jev calls ·
+  {{ scan.tokens }} tokens (about ${{ '%.4f'|format(cost) }})
+</p>
+{% if scan.note %}<p>{{ scan.note }}</p>{% endif %}
+{% if scan.error %}<p class="error">{{ scan.error }}</p>{% endif %}
+{% if scan.status == "running" %}
+<form method="post" action="/phone/scan/{{ scan.id }}/stop"><button>Stop</button></form>
+{% endif %}
+{% endif %}
+<form method="post" action="/phone/scan">
+  {{ filter_fields({}) }}
+  <label>Jev call limit <input type="number" name="jev_limit" value="{{ jev_limit }}" min="1" required></label>
+  <p class="muted">The scan sends a preview of each photo to TypeSafe Jev, one call for all the tags that are on. Photos in the Hidden album are not visible over USB.</p>
+  <p><button {% if not status.name or (scan and scan.status == "running") %}disabled{% endif %}>Scan</button></p>
+</form>
+
+<h3>Tags</h3>
+<table>
+  <tr><th>Tag</th><th>Prompt</th><th></th></tr>
+  {% for t in tags %}
+  <tr>
+    <td>{{ t.name }}</td>
+    <td>
+      {% if t.prompt %}
+      <form method="post" action="/phone/tags/{{ t.id }}/edit">
+        <input name="prompt" value="{{ t.prompt }}" aria-label="Prompt for {{ t.name }}" style="width:100%">
+      </form>
+      {% else %}<span class="muted">Built in, no Jev call</span>{% endif %}
+    </td>
+    <td><form method="post" action="/phone/tags/{{ t.id }}/toggle"><button>{{ "On" if t.enabled else "Off" }}</button></form></td>
+  </tr>
+  {% endfor %}
+</table>
+<form method="post" action="/phone/tags">
+  <label>New tag <input name="name" placeholder="receipt" required></label>
+  <label>Prompt <input name="prompt" placeholder="a photo of a paper receipt" required style="width:100%;max-width:480px"></label>
+  <p><button>Add tag</button></p>
+</form>
+<p class="muted">Press Enter in a prompt to save it. A changed prompt makes a new tag, and the old scores stay in the archive.</p>
+
+{% if info %}
+<h3>Review</h3>
+<form method="get" action="/phone">
+  {{ filter_fields(filters) }}
+  <fieldset>
+    <legend>Show photos with these tags</legend>
+    {% for t in tags %}
+    <label style="display:inline-block;font-weight:normal;margin-right:12px">
+      <input type="checkbox" name="tag" value="{{ t.id }}" {% if t.id in chosen %}checked{% endif %}> {{ t.name }}
+    </label>
+    {% endfor %}
+  </fieldset>
+  <p><button>Apply</button> <a href="/phone">Clear</a></p>
+</form>
+
+{% for t in tags if t.id in chosen %}
+<label for="cutoff-{{ t.id }}">{{ t.name }}, minimum score: <span id="cutoff-{{ t.id }}-value"></span></label>
+<input type="range" id="cutoff-{{ t.id }}" data-tag="{{ t.id }}" min="0" max="1" step="0.01" value="{{ cutoff }}">
+{% endfor %}
+
+<form method="post" action="/phone/delete" id="delete-form">
+  <input type="hidden" name="confirm_count">
+  <p><span id="shown"></span> of {{ photos|length }} photos shown · <button id="delete-button">Delete</button></p>
+</form>
+
+<div class="grid">
+  {% for p in photos %}
+  <label class="card" {% for tag_id, score in p.scores.items() %}data-score-{{ tag_id }}="{{ score }}" {% endfor %}>
+    <input type="checkbox" name="photo" value="{{ p.id }}" form="delete-form" {% if narrowed %}checked{% endif %}>
+    <img src="/phone/photos/{{ p.id }}/preview" alt="{{ p.name }}" loading="lazy">
+    <div>{{ p.name }}</div>
+    <div class="muted">
+      {% for t in tags if p.scores.get(t.id, 0) >= cutoff %}{{ t.name }} {{ '%.2f'|format(p.scores[t.id]) }}{% if not loop.last %} · {% endif %}{% endfor %}
+    </div>
+  </label>
+  {% endfor %}
+</div>
+{% endif %}
+
+<script>
+  const sliders = [...document.querySelectorAll("[data-tag]")];
+  const cards = [...document.querySelectorAll(".card")];
+  const deleteForm = document.getElementById("delete-form");
+
+  function ticked() {
+    return cards.filter((c) => !c.hidden && c.querySelector("input").checked).length;
+  }
+
+  // A photo is visible when one of the chosen tags has a score at or above its slider.
+  function update() {
+    let shown = 0;
+    for (const card of cards) {
+      const visible = !sliders.length ||
+        sliders.some((s) => Number(card.dataset[`score-${s.dataset.tag}`] ?? -1) >= Number(s.value));
+      const box = card.querySelector("input");
+      card.hidden = !visible;
+      box.disabled = !visible;  // a hidden photo is never deleted
+      card.classList.toggle("unticked", !box.checked);
+      shown += visible;
+    }
+    for (const s of sliders) {
+      document.getElementById(`${s.id}-value`).textContent = Number(s.value).toFixed(2);
+    }
+    if (deleteForm) {
+      document.getElementById("shown").textContent = shown;
+      document.getElementById("delete-button").textContent = `Delete ${ticked()} photos`;
+    }
+  }
+  for (const s of sliders) s.addEventListener("input", update);
+  for (const card of cards) card.querySelector("input").addEventListener("change", update);
+  update();
+
+  deleteForm?.addEventListener("submit", (event) => {
+    const n = ticked();
+    const mode = {{ (info.recently_deleted if info else none)|tojson }};
+    if (n === 0) {
+      event.preventDefault();
+      return;
+    }
+    if (mode === null) {
+      if (n !== 1) {
+        alert("The first delete on a phone is a test with one photo. Tick one photo.");
+        event.preventDefault();
+      } else if (!confirm("Delete 1 photo as a test? After the delete, look in Recently Deleted on the phone.")) {
+        event.preventDefault();
+      }
+      return;
+    }
+    if (mode === 0) {
+      const typed = prompt(`PERMANENT: deletes on this phone do not go to Recently Deleted. Type ${n} to delete ${n} photos.`);
+      if (typed !== String(n)) event.preventDefault();
+      else deleteForm.confirm_count.value = typed;
+      return;
+    }
+    if (!confirm(`Delete ${n} photos? They go to Recently Deleted on the phone.`)) event.preventDefault();
+  });
+
+  setInterval(async () => {
+    const s = await (await fetch("/phone/status")).json();
+    if (Boolean(s.name) !== {{ (status.name is not none)|tojson }}) return location.reload();  // plugged in or out
+    {% if scan and scan.status == "running" %}
+    if (!s.scan || s.scan.status !== "running") return location.reload();
+    document.getElementById("scan-checked").textContent = s.scan.photos_checked;
+    document.getElementById("scan-total").textContent = s.scan.photos_total ?? "?";
+    document.getElementById("scan-calls").textContent = s.scan.jev_calls;
+    {% endif %}
+  }, 3000);
+</script>
+{% endblock %}

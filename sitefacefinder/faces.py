@@ -27,6 +27,14 @@ def decode(data: bytes):
     return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
 
 
+def count(img, min_share: float) -> int:
+    """Return the number of faces that cover min_share of the image or more. This finds faces but does not identify them."""
+    h, w = img.shape[:2]
+    with _lock:
+        bboxes, _ = _model().det_model.detect(img, max_num=0, metric="default")
+    return int(sum((x2 - x1) * (y2 - y1) >= min_share * h * w for x1, y1, x2, y2, _ in bboxes))
+
+
 def detect(img) -> list[tuple[list[int], np.ndarray]]:
     """Return (bbox, normed embedding) for each face in the image that is large enough."""
     from insightface.app.common import Face
