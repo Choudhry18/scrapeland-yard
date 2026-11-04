@@ -51,7 +51,7 @@ An image on the site that passes every check of the search. A match has one scor
 _Avoid_: Hit, result
 
 **Cutoff**:
-The score below which the UI hides a match, or hides a tag on a photo. A cutoff does not change the stored scores.
+The score below which the UI hides a match, or hides a tag on a photo. In a tag rule, a photo has the tag when its score is at or above the cutoff. A cutoff does not change the stored scores.
 _Avoid_: Threshold, slider
 
 **Phone**:
@@ -75,13 +75,17 @@ A photo that looks almost the same as a different photo on the same phone. In ea
 _Avoid_: Duplicate, copy
 
 **Filter**:
-A rule that selects the photos on a phone by facts that the tool knows without the prompt check, for example the date or a face. Each filter can include or exclude photos. A photo must pass all the filters.
+A rule that selects the photos on a phone by facts that the tool knows without the prompt check, for example the date or a face. Each filter can include or exclude photos. A photo must pass all the filters of a layer.
 _Avoid_: Check, condition
 
+**Layer**:
+A set of filters and tag rules for one phone. A layer gets only the photos that the layers before it keep. Each tag rule keeps the photos with a tag, or the photos without it.
+_Avoid_: Stage, step, pass
+
 **Scan**:
-One run over the photos on one phone. A scan gives tags to the photos that pass the filters.
+One run of one layer over the photos on one phone. A scan gives tags only to the photos that pass the filters of the layer.
 _Avoid_: Search, job, sync
 
 **Review**:
-The view of all the photos on one phone with their tags. The user selects photos in the review and deletes them.
+The view of the photos that all the layers of one phone keep, with their tags. The user selects photos in the review and deletes them.
 _Avoid_: Results, gallery

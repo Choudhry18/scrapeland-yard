@@ -21,7 +21,12 @@ The Phone page sorts and cleans the photos on an iPhone. `docs/phone-cleaner.md`
 
 1. Connect the iPhone to the Mac with a USB cable.
 2. Unlock the iPhone. If the iPhone asks "Trust This Computer?", tap Trust.
-3. Open http://127.0.0.1:8000/phone and click Scan.
+3. Open http://127.0.0.1:8000/phone.
+4. Add a layer with free filters, for example "Screenshots only" and "No faces". Click Apply with a Jev call limit of 0.
+5. Add a second layer with a Jev tag rule, for example "keep photos with this tag: meme". Click Apply.
+6. Look at the review, untick the photos to keep, and click Delete.
+
+Each layer gets only the photos that the layer before it keeps. Thus put the free layers first, and the Jev layers last.
 
 The Phone page needs `afcclient` from libimobiledevice (`brew install libimobiledevice`). The tool uses it to read a copy of the Photos database of the phone, for favorites, albums, and screenshots. Without it, the scan still runs, but screenshots are a guess and the favorites and album filters do not work.
 

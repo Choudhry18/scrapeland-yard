@@ -35,8 +35,14 @@ assert sorted(photos["IMG_E0001.HEIC"]["files"]) == ["k-IMG_0001.HEIC", "k-IMG_0
 assert photos["IMG_0003.PNG"]["screenshot"] and not photos["IMG_0004.HEIC"]["screenshot"]
 
 # The filters accept only known values.
-assert phone.read_filters({"faces": "none", "screenshots": "x", "from": "2026-01-01", "to": "1; DROP"}) == {
-    "faces": "none", "from": "2026-01-01"}
+class Form(dict):
+    def getlist(self, key):
+        value = self.get(key, [])
+        return value if isinstance(value, list) else [value]
+
+
+assert phone.read_filters(Form(faces="none", screenshots="x", favorites=["only", "exclude"], **{
+    "from": "2026-01-01", "to": "1; DROP"})) == {"faces": "none", "from": "2026-01-01"}
 
 # Near-duplicates: the sharpest photo of the group is not a near-duplicate. A far-off photo is not in the group.
 rows = [{"id": 1, "hash": "ff00ff00ff00ff00", "taken": 0, "sharpness": 5},
@@ -62,6 +68,27 @@ httpx.post = lambda url, **kw: sent.append(json.loads(kw["files"]["request"][1])
 assert prompt.score(b"jpeg", "a cat") == 0.8
 assert sent[0]["state"]["prompt"] == "a cat" and "Does `photo` show what `prompt` describes?" in json.dumps(sent[0])
 assert prompt.ask(b"jpeg", {"": "a", "7": "b"}) == ({"": 0.8, "7": 0.1}, 600)
+
+# A screenshot preview is too narrow for Jev, so the scan scales it up. A thin strip stays too small.
+shot = phone.jev_image(np.zeros((236, 512, 3), np.uint8))
+assert shot and cv2.imdecode(np.frombuffer(shot, np.uint8), 1).shape[0] >= prompt.MIN_SIDE
+assert phone.jev_image(np.zeros((10, 1568, 3), np.uint8)) is None
+
+# A network timeout gets a retry, and the next try gives the answer.
+real_post, tries = httpx.post, []
+
+
+def flaky_post(url, **kw):
+    tries.append(1)
+    if len(tries) == 1:
+        raise httpx.ConnectTimeout("[Errno 60] Operation timed out")
+    return FakeResponse()
+
+
+httpx.post = flaky_post
+prompt.time.sleep = lambda s: None
+assert prompt.ask(b"jpeg", {"": "a"})[0] == {"": 0.8} and len(tries) == 2
+httpx.post = real_post
 
 # The Photos database: favorites, albums, hidden photos and screenshots, matched by asset UUID or by name and date.
 lib_path = Path(tempfile.mkdtemp()) / "Photos.sqlite"
@@ -130,36 +157,70 @@ calls = []
 prompt.ask = lambda jpeg, prompts: calls.append(prompts) or ({k: 0.9 for k in prompts}, 100)
 
 
-def scan(filters, limit):
-    assert phone.start("SERIAL1", "Test iPhone", filters, limit) is None
+def scan(layer_id, limit):
+    assert phone.start("SERIAL1", "Test iPhone", layer_id, limit) is None
     while phone._running:
         time.sleep(0.05)
     with db.db() as con:
         return con.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 1").fetchone()
 
 
-s = scan({"screenshots": "exclude"}, 1)
-assert (s["status"], s["note"], s["jev_calls"], s["tokens"]) == ("done", "Stopped at the Jev call limit.", 1, 100), dict(s)
-assert len(calls[0]) == 4  # the four built-in tags that use Jev, in one request
-s = scan({"screenshots": "exclude"}, 10)
-assert (s["status"], s["note"], s["jev_calls"]) == ("done", None, 1), dict(s)  # only the photo without scores
+def add_layer(filters, conditions):
+    phone.remember("SERIAL1", "Test iPhone")
+    with db.db() as con:
+        return con.execute("INSERT INTO layers (phone, filters, conditions) VALUES ('SERIAL1', ?, ?)",
+                           (json.dumps(filters), json.dumps(conditions))).lastrowid
+
+
+def state():
+    with db.db() as con:
+        rows, scores, layers, tags = phone.load(con, "SERIAL1")
+    return phone.evaluate(rows, scores, layers, tags)
+
+
 with db.db() as con:
     tag = {r["name"]: r["id"] for r in con.execute("SELECT * FROM tags")}
-    score = {(r["photo_id"], r["tag_id"]): r["score"] for r in con.execute("SELECT * FROM tag_scores")}
+assert phone.read_conditions(Form(tag=[str(tag["meme"]), "x", str(tag["blurry"])], keep=["has_not", "has", "bad"],
+                                  cutoff=["2", "0.5", "0.5"]), {tag["meme"]: {}, tag["blurry"]: {}}) == [
+    {"tag": tag["meme"], "keep": "has_not", "cutoff": 1.0}]
+
+# Layer 1 is free: no screenshots and no faces. It makes no Jev calls.
+first = add_layer({"screenshots": "exclude", "faces": "none"}, [])
+s = scan(first, 0)
+assert (s["status"], s["jev_calls"], s["photos_checked"]) == ("done", 0, 2), dict(s)  # previews for the 2 non-screenshots
+counts, kept = state()
+assert counts == [{"in": 3, "kept": 2, "unchecked": 0}], counts  # the hidden photo is not stored
+
+with db.db() as con:
     ids = {r["name"]: r["id"] for r in con.execute("SELECT * FROM phone_photos")}
-assert score[ids["IMG_0005.HEIC"], tag["unpicked burst"]] == 0.0
-assert (ids["IMG_0003.PNG"], tag["screenshot"]) not in score  # the filter excluded the screenshot
-# The previews are all the same, so the photos taken close in time are near-duplicates, except the sharpest.
-assert sum(score[ids[n], tag["near-duplicate"]] for n in ("IMG_E0001.HEIC", "IMG_0005.HEIC")) == 1
+assert "IMG_0004.HEIC" not in ids  # hidden
 
-# The hidden photo is not stored, and the favorites filter needs the Photos database.
-assert "IMG_0004.HEIC" not in ids
+# Layer 2 asks Jev about one tag, only for the 2 photos that layer 1 keeps. The limit stops it after 1 call.
+second = add_layer({}, [{"tag": tag["meme"], "keep": "has_not", "cutoff": 0.5}])
+assert state()[0][1] == {"in": 2, "kept": 0, "unchecked": 2}
+s = scan(second, 1)
+assert (s["jev_calls"], s["note"]) == (1, "Stopped at the Jev call limit. Apply the layer again to continue."), dict(s)
+assert [list(c) for c in calls] == [[str(tag["meme"])]]  # only the tag of the layer
+s = scan(second, 10)
+assert (s["status"], s["jev_calls"]) == ("done", 1), dict(s)  # only the photo without a score
+assert state()[0][1] == {"in": 2, "kept": 0, "unchecked": 0}  # every score is 0.9, so no photo is "not a meme"
+
+# Layer 3 uses the free tags. The previews are all the same, so the photos close in time are near-duplicates.
+with db.db() as con:
+    con.execute("UPDATE layers SET conditions = '[]' WHERE id = ?", (second,))
+third = add_layer({}, [{"tag": tag["near-duplicate"], "keep": "has", "cutoff": 0.5}])
+counts, kept = state()
+assert counts[2] == {"in": 2, "kept": 1, "unchecked": 0}, counts  # IMG_E0001 and IMG_0005 are a pair; one is sharpest
+
+# The favorites filter needs the Photos database.
 library.load = lambda: (None, "the phone did not send its Photos database")
-s = scan({"favorites": "only"}, 10)
+fav = add_layer({"favorites": "only"}, [])
+s = scan(fav, 10)
 assert s["status"] == "failed" and "favorites and album filters need the Photos database" in s["error"], dict(s)
-s = scan({}, 10)
+with db.db() as con:
+    con.execute("DELETE FROM layers WHERE id = ?", (fav,))
+s = scan(first, 10)
 assert s["status"] == "done" and s["note"].startswith("Screenshots are a guess"), dict(s)
-
 # A delete removes all the files of the photo, and a second delete finds that the photo is gone.
 result = phone.delete("SERIAL1", [ids["IMG_E0001.HEIC"]])
 assert result == {"deleted": 1, "missing": [], "failed": []}, result

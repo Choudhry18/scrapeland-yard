@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -159,28 +160,112 @@ def preview(key: str, size: int) -> bytes:
 def read_filters(source) -> dict:
     """Return the valid filters from a form or a query string."""
     choices = (("faces", {"none", "any"}), ("screenshots", {"only", "exclude"}), ("favorites", {"only", "exclude"}))
-    filters = {k: source.get(k) for k, allowed in choices if source.get(k) in allowed}
+    # Each pair of checkboxes sends one value or none. Both boxes ticked is the same as no filter.
+    picked = {k: set(source.getlist(k)) & allowed for k, allowed in choices}
+    filters = {k: v.pop() for k, v in picked.items() if len(v) == 1}
     if album := (source.get("album") or "").strip()[:200]:
         filters["album"] = album
     filters.update({k: source.get(k) for k in ("from", "to") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", source.get(k) or "")})
     return filters
 
 
-def start(serial: str, name: str, filters: dict, limit: int) -> str | None:
-    """Start a scan. Return an error message when a scan is running."""
+FREE_TAGS = ("screenshot", "near-duplicate", "unpicked burst")  # built-in tags that the tool finds without Jev
+
+
+def read_conditions(source, tags: dict) -> list[dict]:
+    """Return the valid tag conditions of a layer form. A condition keeps the photos that have a tag, or that do not."""
+    conditions, seen = [], set()
+    for tag, keep, cutoff in zip(source.getlist("tag"), source.getlist("keep"), source.getlist("cutoff")):
+        if not tag.isdigit() or int(tag) not in tags or int(tag) in seen or keep not in ("has", "has_not"):
+            continue
+        try:
+            value = min(max(float(cutoff), 0.0), 1.0)
+        except ValueError:
+            value = CUTOFF
+        seen.add(int(tag))
+        conditions.append({"tag": int(tag), "keep": keep, "cutoff": value})
+    return conditions
+
+
+def load(con, serial: str):
+    """Return the photos of a phone, their Jev scores, its layers, and the tags."""
+    rows = con.execute("SELECT * FROM phone_photos WHERE phone = ? ORDER BY taken DESC", (serial,)).fetchall()
+    scores: dict[int, dict[int, float]] = {}
+    for s in con.execute(
+        "SELECT s.* FROM tag_scores s JOIN phone_photos p ON p.id = s.photo_id JOIN tags t ON t.id = s.tag_id"
+        " WHERE p.phone = ? AND t.prompt IS NOT NULL", (serial,)
+    ):
+        scores.setdefault(s["photo_id"], {})[s["tag_id"]] = s["score"]
+    tags = {t["id"]: t for t in con.execute("SELECT * FROM tags WHERE NOT archived ORDER BY id")}
+    layers = [
+        {"id": r["id"], "filters": json.loads(r["filters"]),
+         "conditions": [c for c in json.loads(r["conditions"]) if c["tag"] in tags]}
+        for r in con.execute("SELECT * FROM layers WHERE phone = ? ORDER BY id", (serial,))
+    ]
+    return rows, scores, layers, tags
+
+
+def layer_pass(rows, scores: dict, layer: dict, tags: dict) -> tuple[list, list]:
+    """Return the photos that the layer keeps, and the photos that it cannot check yet.
+
+    The tool finds the built-in free tags here and adds them to scores. It finds near-duplicates
+    only among the photos that pass the filters of the layer.
+    """
+    f = layer["filters"]
+    rows = [r for r in rows if meta_ok(r, f)]
+    unchecked = [r for r in rows if f.get("faces") and r["faces"] is None]
+    rows = [r for r in rows if faces_ok(r, f)]
+    free = {c["tag"]: tags[c["tag"]]["name"] for c in layer["conditions"] if tags[c["tag"]]["prompt"] is None}
+    dups = near_duplicates(rows) if "near-duplicate" in free.values() else {}
+    kept = []
+    for r in rows:
+        s = scores.setdefault(r["id"], {})
+        for tag, name in free.items():
+            value = {"screenshot": float(r["screenshot"]), "near-duplicate": dups.get(r["id"]),
+                     "unpicked burst": float(bool(r["burst"]) and not r["burst_picked"])}.get(name)
+            if value is not None:
+                s[tag] = value
+        if any(c["tag"] not in s for c in layer["conditions"]):
+            unchecked.append(r)
+        elif all((s[c["tag"]] >= c["cutoff"]) == (c["keep"] == "has") for c in layer["conditions"]):
+            kept.append(r)
+    return kept, unchecked
+
+
+def evaluate(rows, scores: dict, layers: list, tags: dict) -> tuple[list[dict], list]:
+    """Send the photos through the layers in sequence. Return the counts of each layer and the photos that stay."""
+    counts = []
+    for layer in layers:
+        kept, unchecked = layer_pass(rows, scores, layer, tags)
+        counts.append({"in": len(rows), "kept": len(kept), "unchecked": len(unchecked)})
+        rows = kept
+    return counts, rows
+
+
+def remember(serial: str, name: str):
+    with db.db() as con:
+        con.execute(
+            "INSERT INTO phones (serial, name) VALUES (?, ?) ON CONFLICT (serial) DO UPDATE SET name = ?",
+            (serial, name, name),
+        )
+
+
+def start(serial: str, name: str, layer_id: int, limit: int) -> str | None:
+    """Apply one layer in the background. Return an error message when a scan is running."""
     with _lock:
         if _running:
             return "A scan is running. Wait for it to finish, or stop it."
+        remember(serial, name)
         with db.db() as con:
-            con.execute(
-                "INSERT INTO phones (serial, name) VALUES (?, ?) ON CONFLICT (serial) DO UPDATE SET name = ?",
-                (serial, name, name),
-            )
+            layer = con.execute("SELECT * FROM layers WHERE id = ? AND phone = ?", (layer_id, serial)).fetchone()
+            if layer is None:
+                return "The layer does not exist."
             scan_id = con.execute(
-                "INSERT INTO scans (phone, filters, jev_limit) VALUES (?, ?, ?)", (serial, json.dumps(filters), limit)
+                "INSERT INTO scans (phone, filters, jev_limit) VALUES (?, ?, ?)",
+                (serial, json.dumps({"layer": layer_id, **json.loads(layer["filters"])}), limit),
             ).lastrowid
         stop = _running[scan_id] = threading.Event()
-    threading.Thread(target=_run, args=(scan_id, serial, filters, stop), daemon=True).start()
+    threading.Thread(target=_run, args=(scan_id, serial, layer_id, stop), daemon=True).start()
     return None
 
 
@@ -206,15 +291,47 @@ def _store(con, serial: str, photos: list[dict]):
     con.executemany("DELETE FROM phone_photos WHERE id = ?", [(i,) for i in gone])
 
 
-def _run(scan_id: int, serial: str, filters: dict, stop: threading.Event):
+def _run(scan_id: int, serial: str, layer_id: int, stop: threading.Event):
+    """Apply a layer to the photos that the layers before it keep.
+
+    Step 1 gets the free data (faces, hash) when the layer needs it. Step 2 asks Jev, only for the
+    photos that pass all the free checks of the layer. Thus each layer makes the Jev calls of the next layer fewer.
+    """
     errors: list[str] = []
     limit_reached = threading.Event()
     warning = None
+
+    def work(fn, rows):
+        def one(row):
+            if stop.is_set():
+                return
+            try:
+                fn(row)
+            except LimitReached:
+                limit_reached.set()
+                stop.set()
+            except Exception as e:
+                errors.append(str(e))
+                stop.set()
+            with db.db() as con:
+                con.execute("UPDATE scans SET photos_checked = photos_checked + 1 WHERE id = ?", (scan_id,))
+
+        with db.db() as con:
+            con.execute("UPDATE scans SET photos_total = COALESCE(photos_total, 0) + ? WHERE id = ?",
+                        (len(rows), scan_id))
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(one, rows))
+
     try:
         files = helper.call("list", timeout=900)["files"]  # a large phone can take minutes for its catalog
         photos = group(files)
         lib, reason = library.load()
-        if lib is None and (filters.get("favorites") or filters.get("album")):
+        with db.db() as con:
+            rows, scores, layers, tags = load(con, serial)
+        index = next(i for i, layer in enumerate(layers) if layer["id"] == layer_id)
+        layer = layers[index]
+        f = layer["filters"]
+        if lib is None and any(x["filters"].get("favorites") or x["filters"].get("album") for x in layers[: index + 1]):
             raise PhoneError(f"The favorites and album filters need the Photos database, but {reason}.")
         if lib is None:
             warning = f"Screenshots are a guess, because {reason}."
@@ -223,30 +340,23 @@ def _run(scan_id: int, serial: str, filters: dict, stop: threading.Event):
         with db.db() as con:
             con.execute("UPDATE scans SET note = ? WHERE id = ?", (warning, scan_id))
             _store(con, serial, photos)
-            rows = [r for r in con.execute("SELECT * FROM phone_photos WHERE phone = ? ORDER BY taken", (serial,))
-                    if meta_ok(r, filters)]
-            tags = con.execute("SELECT * FROM tags WHERE enabled AND NOT archived").fetchall()
-            scored = {tuple(r) for r in con.execute(
-                "SELECT s.photo_id, s.tag_id FROM tag_scores s JOIN phone_photos p ON p.id = s.photo_id"
-                " WHERE p.phone = ?", (serial,))}
-            con.execute("UPDATE scans SET photos_total = ? WHERE id = ?", (len(rows), scan_id))
-        jev = [t for t in tags if t["prompt"]]
+            rows, scores, layers, tags = load(con, serial)
+        _, before = evaluate(rows, scores, layers[:index], tags)
+        free = [c for c in layer["conditions"] if tags[c["tag"]]["prompt"] is None]
+        jev = {c["tag"]: tags[c["tag"]] for c in layer["conditions"] if tags[c["tag"]]["prompt"] is not None}
 
-        def check(row):
-            if stop.is_set():
-                return
-            try:
-                _check(scan_id, row, jev, scored, filters)
-            except LimitReached:
-                limit_reached.set()
-                stop.set()
-            except Exception as e:
-                errors.append(str(e))
-                stop.set()
+        # Step 1: the free data, for the photos that pass the filters that need no preview.
+        if f.get("faces") or any(tags[c["tag"]]["name"] == "near-duplicate" for c in free):
+            work(_free_data, [r for r in before if meta_ok(r, f) and r["hash"] is None])
+            with db.db() as con:
+                rows, scores, layers, tags = load(con, serial)
+            _, before = evaluate(rows, scores, layers[:index], tags)
 
-        with ThreadPoolExecutor(WORKERS) as pool:
-            list(pool.map(check, rows))
-        _free_tags(serial, filters, {t["name"]: t["id"] for t in tags if not t["prompt"]})
+        # Step 2: Jev, for the photos that pass all the free checks of the layer and have no score yet.
+        if jev and not stop.is_set():
+            passed, _ = layer_pass(before, scores, {**layer, "conditions": free}, tags)
+            todo = [(r, {str(t): jev[t]["prompt"] for t in jev if t not in scores.get(r["id"], {})}) for r in passed]
+            work(lambda item: _ask(scan_id, *item), [item for item in todo if item[1]])
         status, error = ("cancelled" if stop.is_set() and not limit_reached.is_set() else "done"), None
     except Exception as e:
         status, error = "failed", str(e)
@@ -254,7 +364,7 @@ def _run(scan_id: int, serial: str, filters: dict, stop: threading.Event):
     if errors:
         status, error = "failed", errors[0]
     elif limit_reached.is_set() and error is None:
-        note = " ".join(filter(None, ["Stopped at the Jev call limit.", note]))
+        note = " ".join(filter(None, ["Stopped at the Jev call limit. Apply the layer again to continue.", note]))
     try:
         with db.db() as con:
             con.execute("UPDATE scans SET status = ?, error = ?, note = ? WHERE id = ?", (status, error, note, scan_id))
@@ -263,49 +373,40 @@ def _run(scan_id: int, serial: str, filters: dict, stop: threading.Event):
             _running.pop(scan_id, None)
 
 
-def _check(scan_id: int, row, jev: list, scored: set, filters: dict):
-    todo = {str(t["id"]): t["prompt"] for t in jev if (row["id"], t["id"]) not in scored}
-    img = None
-    if row["hash"] is None:
-        img = faces.decode(preview(row["key"], SCAN_PREVIEW))
-        if img is not None:
-            with db.db() as con:
-                con.execute("UPDATE phone_photos SET faces = ?, hash = ?, sharpness = ? WHERE id = ?",
-                            (*free_data(img), row["id"]))
-                row = con.execute("SELECT * FROM phone_photos WHERE id = ?", (row["id"],)).fetchone()
-    if faces_ok(row, filters) and todo:
-        if img is None:
-            img = faces.decode(preview(row["key"], SCAN_PREVIEW))
-        jpeg = img is not None and prompt.prepare(img)
-        if jpeg:
-            with db.db() as con:
-                reserved = con.execute(
-                    "UPDATE scans SET jev_calls = jev_calls + 1 WHERE id = ? AND jev_calls < jev_limit", (scan_id,)
-                ).rowcount
-            if not reserved:
-                raise LimitReached
-            scores, tokens = prompt.ask(jpeg, todo)
-            with db.db() as con:
-                con.executemany("INSERT OR REPLACE INTO tag_scores VALUES (?, ?, ?)",
-                                [(row["id"], int(k), v) for k, v in scores.items()])
-                con.execute("UPDATE scans SET tokens = tokens + ? WHERE id = ?", (tokens, scan_id))
-    with db.db() as con:
-        con.execute("UPDATE scans SET photos_checked = photos_checked + 1 WHERE id = ?", (scan_id,))
+def _free_data(row):
+    img = faces.decode(preview(row["key"], SCAN_PREVIEW))
+    if img is not None:
+        with db.db() as con:
+            con.execute("UPDATE phone_photos SET faces = ?, hash = ?, sharpness = ? WHERE id = ?",
+                        (*free_data(img), row["id"]))
+    return img
 
 
-def _free_tags(serial: str, filters: dict, free: dict[str, int]):
-    """Give the built-in tags that do not use Jev to the photos that pass the filters."""
+def jev_image(img) -> bytes | None:
+    """Return the preview as a JPEG for Jev. A screenshot preview is about 512 x 236, so scale it up."""
+    h, w = img.shape[:2]
+    if min(h, w) < prompt.MIN_SIDE:
+        scale = prompt.MIN_SIDE / min(h, w)
+        img = cv2.resize(img, (math.ceil(w * scale), math.ceil(h * scale)), interpolation=cv2.INTER_CUBIC)
+    return prompt.prepare(img)
+
+
+def _ask(scan_id: int, row, todo: dict[str, str]):
+    img = _free_data(row) if row["hash"] is None else faces.decode(preview(row["key"], SCAN_PREVIEW))
+    jpeg = img is not None and jev_image(img)
+    if not jpeg:
+        return
     with db.db() as con:
-        rows = [r for r in con.execute("SELECT * FROM phone_photos WHERE phone = ?", (serial,))
-                if meta_ok(r, filters) and faces_ok(r, filters)]
-        scores = []
-        if "screenshot" in free:
-            scores += [(r["id"], free["screenshot"], float(r["screenshot"])) for r in rows]
-        if "unpicked burst" in free:
-            scores += [(r["id"], free["unpicked burst"], float(bool(r["burst"]) and not r["burst_picked"])) for r in rows]
-        if "near-duplicate" in free:
-            scores += [(i, free["near-duplicate"], s) for i, s in near_duplicates(rows).items()]
-        con.executemany("INSERT OR REPLACE INTO tag_scores VALUES (?, ?, ?)", scores)
+        reserved = con.execute(
+            "UPDATE scans SET jev_calls = jev_calls + 1 WHERE id = ? AND jev_calls < jev_limit", (scan_id,)
+        ).rowcount
+    if not reserved:
+        raise LimitReached
+    scores, tokens = prompt.ask(jpeg, todo)
+    with db.db() as con:
+        con.executemany("INSERT OR REPLACE INTO tag_scores VALUES (?, ?, ?)",
+                        [(row["id"], int(k), v) for k, v in scores.items()])
+        con.execute("UPDATE scans SET tokens = tokens + ? WHERE id = ?", (tokens, scan_id))
 
 
 def delete(serial: str, photo_ids: list[int]) -> dict:

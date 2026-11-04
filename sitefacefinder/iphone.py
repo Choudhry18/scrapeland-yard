@@ -17,6 +17,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 LOCKED = "Unlock your iPhone and tap Trust, then try again."
 NOT_PLUGGED_IN = "No iPhone is plugged in."
+RESTRICTED_WAIT = 15  # seconds that a request waits for a locked phone
 STILLS = {"public.image", "public.heic", "public.heif", "public.jpeg", "public.png"}  # iOS 26 sends "public.image"
 
 
@@ -125,6 +126,11 @@ def main():
             reply(msg["id"], error=NOT_PLUGGED_IN)
         state["waiting"] = []
 
+    def give_up(msg):
+        if msg in state["waiting"]:
+            state["waiting"].remove(msg)
+            reply(msg["id"], error=LOCKED)
+
     def handle(msg):
         rid, op, cam = msg["id"], msg["op"], state["camera"]
         if op == "status":
@@ -132,15 +138,14 @@ def main():
             return reply(rid, name=cam and str(cam.name()), serial=serial and str(serial))
         if cam is None:
             return reply(rid, error=NOT_PLUGGED_IN)
-        if cam.isAccessRestrictedAppleDevice():
-            if not cam.hasOpenSession():
-                cam.requestOpenSession()  # this makes the phone show "Trust This Computer?"
-            return reply(rid, error=LOCKED)
-        if not state["ready"]:
+        if cam.isAccessRestrictedAppleDevice() or not state["ready"]:
             # Each request waits until the phone sends its whole catalog.
+            # A trusted, unlocked phone also stays restricted until the session opens.
             state["waiting"].append(msg)
             if not cam.hasOpenSession():
-                cam.requestOpenSession()
+                cam.requestOpenSession()  # a phone that is not trusted shows "Trust This Computer?"
+            if cam.isAccessRestrictedAppleDevice():
+                AppHelper.callLater(RESTRICTED_WAIT, give_up, msg)
             return
         if op == "list":
             return reply(rid, files=catalog())
@@ -199,6 +204,10 @@ def main():
                 handle(msg)
 
         def device_didOpenSessionWithError_(self, device, error):
+            if error is not None and device.isAccessRestrictedAppleDevice() and state["waiting"]:
+                # The first try often fails on an unlocked phone. give_up() stops the tries after RESTRICTED_WAIT.
+                AppHelper.callLater(2, lambda: state["waiting"] and not device.hasOpenSession() and device.requestOpenSession())
+                return
             if error is not None:
                 for msg in state["waiting"]:
                     reply(msg["id"], error=f"The phone did not open a session: {error}")
@@ -234,7 +243,9 @@ def main():
             pass
 
         def cameraDeviceDidRemoveAccessRestriction_(self, device):
-            pass
+            waiting, state["waiting"] = state["waiting"], []
+            for msg in waiting:
+                handle(msg)
 
         def cameraDeviceDidEnableAccessRestriction_(self, device):
             reset()

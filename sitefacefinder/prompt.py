@@ -46,16 +46,23 @@ def ask(jpeg: bytes, prompts: dict[str, str]) -> tuple[dict[str, float], int]:
         },
     }
     for attempt in range(RETRIES):
-        resp = httpx.post(
-            URL,
-            headers={"Authorization": f"Bearer {api_key()}", "TypeSafe-Danger-Zone-Images": "true"},
-            files={
-                "request": (None, json.dumps(request), "application/json"),
-                "photo-file": ("photo.jpg", jpeg, "image/jpeg"),
-            },
-            timeout=60,
-        )
-        if resp.status_code not in (429, 529):  # rate limit and overload: wait and try again
+        last = attempt == RETRIES - 1
+        try:
+            resp = httpx.post(
+                URL,
+                headers={"Authorization": f"Bearer {api_key()}", "TypeSafe-Danger-Zone-Images": "true"},
+                files={
+                    "request": (None, json.dumps(request), "application/json"),
+                    "photo-file": ("photo.jpg", jpeg, "image/jpeg"),
+                },
+                timeout=60,
+            )
+        except httpx.TransportError:  # a network timeout or a dropped connection: wait and try again
+            if last:
+                raise
+            time.sleep(2**attempt)
+            continue
+        if last or (resp.status_code != 429 and resp.status_code < 500):  # rate limit, overload, server error: try again
             break
         time.sleep(2**attempt)
     resp.raise_for_status()

@@ -254,33 +254,20 @@ def phone_redirect(**params):
 @app.get("/phone")
 def phone_page(request: Request, error: str | None = None, result: str | None = None, ask: bool = False):
     st = phone.status()
-    filters = phone.read_filters(request.query_params)
-    chosen = [int(t) for t in request.query_params.getlist("tag") if t.isdigit()]
-    info, scan, photos, albums = None, None, [], set()
+    info, scan, photos, albums, layers, counts, tags = None, None, [], set(), [], [], {}
     with db.db() as con:
-        tags = con.execute("SELECT * FROM tags WHERE NOT archived ORDER BY id").fetchall()
         if st["serial"]:
             info = con.execute("SELECT * FROM phones WHERE serial = ?", (st["serial"],)).fetchone()
             scan = con.execute(
                 "SELECT * FROM scans WHERE phone = ? ORDER BY id DESC LIMIT 1", (st["serial"],)
             ).fetchone()
-            scores: dict[int, dict[int, float]] = {}
-            for s in con.execute(
-                "SELECT s.* FROM tag_scores s JOIN phone_photos p ON p.id = s.photo_id WHERE p.phone = ?",
-                (st["serial"],),
-            ):
-                scores.setdefault(s["photo_id"], {})[s["tag_id"]] = s["score"]
-            photos = [
-                {**dict(r), "scores": scores.get(r["id"], {})}
-                for r in con.execute(
-                    "SELECT * FROM phone_photos WHERE phone = ? ORDER BY taken DESC", (st["serial"],)
-                )
-                if phone.meta_ok(r, filters) and phone.faces_ok(r, filters)
-            ]
-            for (names,) in con.execute(
-                "SELECT DISTINCT albums FROM phone_photos WHERE phone = ? AND albums IS NOT NULL", (st["serial"],)
-            ):
-                albums.update(json.loads(names))
+            rows, scores, layers, tags = phone.load(con, st["serial"])
+            counts, kept = phone.evaluate(rows, scores, layers, tags)
+            photos = [{**dict(r), "scores": scores.get(r["id"], {})} for r in kept]
+            for r in rows:
+                albums.update(json.loads(r["albums"] or "[]"))
+        else:
+            tags = {t["id"]: t for t in con.execute("SELECT * FROM tags WHERE NOT archived ORDER BY id")}
     return templates.TemplateResponse(
         request,
         "phone.html",
@@ -289,10 +276,9 @@ def phone_page(request: Request, error: str | None = None, result: str | None = 
             "info": info,
             "scan": scan,
             "cost": scan and scan["tokens"] * phone.PRICE,
-            "tags": tags,
-            "chosen": chosen,
-            "filters": filters,
-            "narrowed": bool(filters or chosen),
+            "tags": list(tags.values()),
+            "layers": list(zip(layers, counts)),
+            "narrowed": any(x["filters"] or x["conditions"] for x in layers),
             "photos": photos,
             "albums": sorted(albums),
             "cutoff": phone.CUTOFF,
@@ -315,21 +301,38 @@ def phone_status():
     return {"name": st["name"], "scan": dict(scan) if scan else None}
 
 
-@app.post("/phone/scan")
-async def start_scan(request: Request):
+@app.post("/phone/layers")
+@app.post("/phone/layers/{layer_id}")
+async def save_layer(request: Request, layer_id: int | None = None):
+    """Add, change, remove or apply a layer. Save and remove are free. Apply runs a scan with the layer."""
     form = await request.form()
     st = phone.status()
-    limit = form.get("jev_limit", "")
     if not st["serial"]:
         return phone_redirect(error=NOT_PLUGGED_IN)
-    if not limit.isdigit() or int(limit) < 1:
-        return phone_redirect(error="Enter a Jev call limit of 1 or more.")
+    action = form.get("action", "save")
+    phone.remember(st["serial"], st["name"])
     with db.db() as con:
-        uses_jev = con.execute("SELECT 1 FROM tags WHERE enabled AND NOT archived AND prompt IS NOT NULL").fetchone()
-    if uses_jev and not prompt.api_key():
+        tags = {t["id"]: t for t in con.execute("SELECT * FROM tags WHERE NOT archived")}
+        conditions = phone.read_conditions(form, tags)
+        values = (json.dumps(phone.read_filters(form)), json.dumps(conditions))
+        if layer_id is None:
+            layer_id = con.execute(
+                "INSERT INTO layers (phone, filters, conditions) VALUES (?, ?, ?)", (st["serial"], *values)
+            ).lastrowid
+        elif action == "remove":
+            con.execute("DELETE FROM layers WHERE id = ? AND phone = ?", (layer_id, st["serial"]))
+            return phone_redirect()
+        else:
+            con.execute("UPDATE layers SET filters = ?, conditions = ? WHERE id = ? AND phone = ?",
+                        (*values, layer_id, st["serial"]))
+    if action != "apply":
+        return phone_redirect()
+    limit = form.get("jev_limit", "")
+    if not limit.isdigit():
+        return phone_redirect(error="Enter a Jev call limit of 0 or more.")
+    if any(tags[c["tag"]]["prompt"] for c in conditions) and int(limit) and not prompt.api_key():
         return phone_redirect(error="Put TYPESAFE_API_KEY in the .env file and start the server again, to use Jev tags.")
-    error = phone.start(st["serial"], st["name"], phone.read_filters(form), int(limit))
-    return phone_redirect(error=error)
+    return phone_redirect(error=phone.start(st["serial"], st["name"], layer_id, int(limit)))
 
 
 @app.post("/phone/scan/{scan_id}/stop")
@@ -347,13 +350,6 @@ def add_tag(name: str = Form(), text: str = Form(alias="prompt")):
     return phone_redirect()
 
 
-@app.post("/phone/tags/{tag_id}/toggle")
-def toggle_tag(tag_id: int):
-    with db.db() as con:
-        con.execute("UPDATE tags SET enabled = NOT enabled WHERE id = ? AND NOT archived", (tag_id,))
-    return phone_redirect()
-
-
 @app.post("/phone/tags/{tag_id}/edit")
 def edit_tag(tag_id: int, text: str = Form(alias="prompt")):
     with db.db() as con:
@@ -363,9 +359,11 @@ def edit_tag(tag_id: int, text: str = Form(alias="prompt")):
         if text.strip() and text.strip() != tag["prompt"]:
             # A changed prompt is a new tag. The old tag keeps its scores in the archive.
             con.execute("UPDATE tags SET archived = 1 WHERE id = ?", (tag_id,))
-            con.execute(
-                "INSERT INTO tags (name, prompt, enabled) VALUES (?, ?, ?)", (tag["name"], text.strip(), tag["enabled"])
-            )
+            new_id = con.execute("INSERT INTO tags (name, prompt) VALUES (?, ?)", (tag["name"], text.strip())).lastrowid
+            # The layers use the new tag. Its photos need a Jev call again.
+            for layer in con.execute("SELECT id, conditions FROM layers").fetchall():
+                conditions = [{**c, "tag": new_id if c["tag"] == tag_id else c["tag"]} for c in json.loads(layer["conditions"])]
+                con.execute("UPDATE layers SET conditions = ? WHERE id = ?", (json.dumps(conditions), layer["id"]))
     return phone_redirect()
 
 

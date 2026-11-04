@@ -80,10 +80,16 @@ CREATE TABLE IF NOT EXISTS tag_scores (
     score REAL NOT NULL,
     PRIMARY KEY (photo_id, tag_id)
 );
+CREATE TABLE IF NOT EXISTS layers (
+    id INTEGER PRIMARY KEY,
+    phone TEXT NOT NULL REFERENCES phones(serial) ON DELETE CASCADE,
+    filters TEXT NOT NULL,  -- JSON, the same keys as the filter fields
+    conditions TEXT NOT NULL  -- JSON list of {"tag": id, "keep": "has" or "has_not", "cutoff": score}
+);
 CREATE TABLE IF NOT EXISTS scans (
     id INTEGER PRIMARY KEY,
     phone TEXT NOT NULL REFERENCES phones(serial) ON DELETE CASCADE,
-    filters TEXT NOT NULL,  -- JSON
+    filters TEXT NOT NULL,  -- JSON, the layer and its filters
     jev_limit INTEGER NOT NULL,
     jev_calls INTEGER NOT NULL DEFAULT 0,
     tokens INTEGER NOT NULL DEFAULT 0,

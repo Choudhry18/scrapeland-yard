@@ -22,8 +22,8 @@ The Phone page sorts and cleans the photos on one iPhone. The user gives tags. T
 
 ## Tags
 
-- A tag is a name and a prompt. The user edits the tags on the Phone page. Each tag has an on/off switch.
-- Each tag is one yes/no question to Jev. All the tags for one photo go to Jev in one request.
+- A tag is a name and a prompt. The user edits the tags on the Phone page.
+- Each tag is one yes/no question to Jev. All the Jev tags of one layer go to Jev in one request for each photo.
 - A photo can have many tags or no tags.
 - A changed prompt makes a new tag. The tool archives the old tag and its scores.
 - Built-in tags that use Jev: blurry, accidental shot, document or receipt, meme.
@@ -35,21 +35,33 @@ The Phone page sorts and cleans the photos on one iPhone. The user gives tags. T
 - Screenshots: only, or exclude.
 - Date range: the date that the photo was taken. If the photo has no camera date, the tool uses the file date.
 - Favorites and album: these filters need a read-only copy of `Photos.sqlite` from the phone. If the tool cannot read it, these filters stop with an error, and the tool guesses screenshots.
-- A photo must pass all the filters. Each filter can include or exclude photos. The filters apply to the whole scan.
+- A photo must pass all the filters of a layer. Each filter can include or exclude photos.
+
+## Layers
+
+- Each phone has a list of layers. A layer has filters and tag rules.
+- A tag rule keeps the photos with a tag, or the photos without it. The rule compares the score with a cutoff. The default cutoff is 0.7.
+- The first layer gets all the photos on the phone. Each other layer gets only the photos that the layer before it keeps.
+- The page shows, for each layer, the number of photos that it gets, keeps, and cannot check yet.
+- Save changes a layer and costs nothing. Apply runs a scan with the layer.
+- A changed prompt moves the tag rules of the layers to the new tag.
+- The tool finds near-duplicates only among the photos that pass the filters of the layer.
 
 ## Scan
 
+- A scan applies one layer. First, it gets the face count and the hash, if the layer needs them. Then it sends to Jev only the photos that pass all the free checks of the layer.
+- A scan copies the catalog and the Photos database from the phone again before it starts.
 - A scan runs in the background. It shows its progress and has a Stop button.
-- Each scan has a Jev call limit. The default is 200.
+- Each scan has a Jev call limit. The default is 200. A limit of 0 makes a free scan.
 - The page shows the cost of the scan, from the token count that Jev returns.
 - A scan does not send a photo again for a tag that already has a score. It finds faces and hashes only for new photos.
 - A scan checks still photos only. For a Live Photo, it checks the still part.
 
 ## Review and delete
 
-- The review shows all the photos on the phone. The user narrows it with the filters and with one cutoff slider for each tag. The default cutoff is 0.7.
+- The review shows the photos that all the layers keep.
 - No photo is protected. Favorites can be delete candidates.
-- The review ticks the shown photos only after the user applies a tag or a filter.
+- The review ticks the shown photos only when a layer has a filter or a tag rule.
 - The user unticks the photos to keep, and confirms in a dialog.
 - Before the delete, the tool finds each photo on the phone again. It shows the photos that it cannot find.
 - The tool deletes all the files of a photo together: the still, the video part of a Live Photo, the edited version, and the `.AAE` file.
