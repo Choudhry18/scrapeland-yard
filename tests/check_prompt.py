@@ -2,12 +2,16 @@
 
 import sqlite3
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
+import httpx
 import numpy as np
 
 from sitefacefinder import db, prompt, search
+from sitefacefinder.crawl import crawl
 
 
 def image(h, w):
@@ -18,6 +22,14 @@ def image(h, w):
 assert prompt.prepare(image(279, 1000)) is None
 assert cv2.imdecode(np.frombuffer(prompt.prepare(image(3000, 2000)), np.uint8), 1).shape[:2] == (1568, 1045)
 assert prompt.prepare(image(400, 4000)) is None  # the short side is below 280 after the shrink
+
+# A start page that cannot be read fails the search, instead of ending it with no pages.
+blocked = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(403)))
+try:
+    list(crawl(blocked, ThreadPoolExecutor(1), "https://a.example/", 0, 1, threading.Event()))
+    raise AssertionError("the crawl did not fail")
+except RuntimeError as e:
+    assert str(e) == "The start page could not be read: HTTP 403."
 
 # The migration keeps the searches, matches and match pages of an old database.
 db.DATA = Path(tempfile.mkdtemp())

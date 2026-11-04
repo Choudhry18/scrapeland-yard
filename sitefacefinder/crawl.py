@@ -55,17 +55,17 @@ def page_images(soup: BeautifulSoup, page_url: str) -> list[str]:
 
 
 def fetch_page(client: httpx.Client, url: str, hosts: set[str]):
-    """Return (page_url, soup), or None when the URL is not an HTML page on the site."""
+    """Return (page_url, soup), or the reason as a string when the URL is not an HTML page on the site."""
     try:
         resp = client.get(url)
-    except httpx.HTTPError:
-        return None
-    if (
-        resp.status_code != 200
-        or "text/html" not in resp.headers.get("content-type", "")
-        or resp.url.host not in hosts  # a redirect left the site
-    ):
-        return None
+    except httpx.HTTPError as e:
+        return f"{type(e).__name__} {e}".strip()
+    if resp.status_code != 200:
+        return f"HTTP {resp.status_code}"
+    if "text/html" not in resp.headers.get("content-type", ""):
+        return f"content type {resp.headers.get('content-type', 'unknown')}"
+    if resp.url.host not in hosts:
+        return f"a redirect to {resp.url.host}"
     return str(resp.url), BeautifulSoup(resp.text, "html.parser")
 
 
@@ -78,8 +78,10 @@ def crawl(client: httpx.Client, pool, start_url: str, depth: int, page_limit: in
         while level and fetched < page_limit and not stop.is_set():
             batch, level = level[: min(BATCH, page_limit - fetched)], level[BATCH:]
             fetched += len(batch)
-            for result in pool.map(lambda url: fetch_page(client, url, hosts), batch):
-                if result is None:
+            for url, result in zip(batch, pool.map(lambda url: fetch_page(client, url, hosts), batch)):
+                if isinstance(result, str):
+                    if url == start_url:
+                        raise RuntimeError(f"The start page could not be read: {result}.")
                     continue
                 page_url, soup = result
                 yield page_url, page_images(soup, page_url)
