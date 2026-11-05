@@ -66,7 +66,8 @@ class FakeResponse:
 
 httpx.post = lambda url, **kw: sent.append(json.loads(kw["files"]["request"][1])) or FakeResponse()
 assert prompt.score(b"jpeg", "a cat") == 0.8
-assert sent[0]["state"]["prompt"] == "a cat" and "Does `photo` show what `prompt` describes?" in json.dumps(sent[0])
+assert sent[0]["state"] == {"photo": "sff-photo-asset"}  # the prompts stay out of the shared state
+assert sent[0]["questions"]["shows"]["instructions"] == "Does `photo` show a cat?"
 assert prompt.ask(b"jpeg", {"": "a", "7": "b"}) == ({"": 0.8, "7": 0.1}, 600)
 
 # A screenshot preview is too narrow for Jev, so the scan scales it up. A thin strip stays too small.
@@ -227,5 +228,55 @@ assert result == {"deleted": 1, "missing": [], "failed": []}, result
 assert sorted(deleted_keys) == sorted(photos["IMG_E0001.HEIC"]["files"])
 with db.db() as con:
     assert con.execute("SELECT COUNT(*) FROM phone_photos WHERE id = ?", (ids["IMG_E0001.HEIC"],)).fetchone()[0] == 0
+
+# A scan that is "running" in the database but not in this server failed, so that the page does not stay locked.
+with db.db() as con:
+    lost = con.execute("INSERT INTO scans (phone, filters, jev_limit) VALUES ('SERIAL1', '{}', 0)").lastrowid
+    assert phone.last_scan(con, "SERIAL1")["status"] == "failed"
+
+# While a scan runs, the page shows the scan screen, and the server refuses changes.
+from fastapi.testclient import TestClient
+from sitefacefinder import app as web
+
+phone.status = lambda: {"serial": "SERIAL1", "name": "Test iPhone"}
+client = TestClient(web.app)
+with db.db() as con:
+    busy_id = con.execute("INSERT INTO scans (phone, filters, jev_limit) VALUES ('SERIAL1', '{}', 0)").lastrowid
+    tag_count = con.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
+phone._running[busy_id] = threading.Event()
+page = client.get("/phone").text
+assert 'id="page" inert' in page and f'action="/phone/scan/{busy_id}/stop"' in page
+assert 'id="busy" class="busy" role="dialog" aria-modal="true" aria-labelledby="busy-title" hidden' not in page
+for path, data in (("/phone/tags", {"name": "x", "prompt": "y"}), ("/phone/layers", {"action": "save"}),
+                   ("/phone/delete", {"photo": "1"})):
+    r = client.post(path, data=data, follow_redirects=False)
+    assert "scan+is+running" in r.headers["location"], (path, r.headers["location"])
+with db.db() as con:
+    assert con.execute("SELECT COUNT(*) FROM tags").fetchone()[0] == tag_count
+phone._running.clear()
+with db.db() as con:
+    con.execute("UPDATE scans SET status = 'done' WHERE id = ?", (busy_id,))
+page = client.get("/phone").text
+assert 'id="page" inert' not in page and "hidden>" in page
+
+# A delete of a Jev tag removes its scores and its layer conditions. A built-in free tag cannot be deleted.
+client.post("/phone/tags", data={"name": "receipt", "prompt": "a paper receipt"})
+with db.db() as con:
+    gone = con.execute("SELECT id FROM tags WHERE name = 'receipt'").fetchone()["id"]
+    free_tag = con.execute("SELECT id FROM tags WHERE prompt IS NULL").fetchone()["id"]
+    photo_id = con.execute("SELECT id FROM phone_photos").fetchone()["id"]
+    con.execute("INSERT INTO tag_scores VALUES (?, ?, 0.9)", (photo_id, gone))
+    two = [{"tag": gone, "keep": "has", "cutoff": 0.7}, {"tag": free_tag, "keep": "has", "cutoff": 0.7}]
+    used = con.execute("INSERT INTO layers (phone, filters, conditions) VALUES ('SERIAL1', '{}', ?)",
+                       (json.dumps(two),)).lastrowid
+assert "Deleted+the+tag" in client.post(f"/phone/tags/{gone}/delete", follow_redirects=False).headers["location"]
+assert client.post(f"/phone/tags/{free_tag}/delete", follow_redirects=False).status_code == 404
+with db.db() as con:
+    assert con.execute("SELECT COUNT(*) FROM tags WHERE id = ?", (gone,)).fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM tag_scores WHERE tag_id = ?", (gone,)).fetchone()[0] == 0
+    assert json.loads(con.execute("SELECT conditions FROM layers WHERE id = ?", (used,)).fetchone()[0]) == two[1:]
+phone._running[busy_id] = threading.Event()
+assert "scan+is+running" in client.post(f"/phone/tags/{free_tag}/delete", follow_redirects=False).headers["location"]
+phone._running.clear()
 
 print("All checks passed.")

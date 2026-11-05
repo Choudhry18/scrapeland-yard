@@ -36,13 +36,16 @@ def score(jpeg: bytes, prompt: str) -> float:
 
 def ask(jpeg: bytes, prompts: dict[str, str]) -> tuple[dict[str, float], int]:
     """Ask one yes/no question for each prompt in one request. Return the scores and the input tokens."""
+    # The state holds only the photo, and each prompt goes in its own question.
+    # All questions see the full state. A prompt in the state can change the scores of the other prompts.
+    # A backtick in a prompt refers to a state key, so the code replaces it.
     request = {
         "model": MODEL,
-        "state": {"photo": "sff-photo-asset", **{f"prompt{k}": p for k, p in prompts.items()}},
+        "state": {"photo": "sff-photo-asset"},
         "assets": {"sff-photo-asset": {"type": "image", "part": "photo-file"}},
         "questions": {
-            f"shows{k}": {"type": "noul", "instructions": f"Does `photo` show what `prompt{k}` describes?"}
-            for k in prompts
+            f"shows{k}": {"type": "noul", "instructions": f"Does `photo` show {p.replace('`', chr(39))}?"}
+            for k, p in prompts.items()
         },
     }
     for attempt in range(RETRIES):

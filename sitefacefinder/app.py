@@ -251,6 +251,9 @@ def phone_redirect(**params):
     return redirect("/phone?" + urlencode({k: v for k, v in params.items() if v}))
 
 
+BUSY = "A scan is running. Wait for it to finish, or stop it."
+
+
 @app.get("/phone")
 def phone_page(request: Request, error: str | None = None, result: str | None = None, ask: bool = False):
     st = phone.status()
@@ -258,9 +261,7 @@ def phone_page(request: Request, error: str | None = None, result: str | None = 
     with db.db() as con:
         if st["serial"]:
             info = con.execute("SELECT * FROM phones WHERE serial = ?", (st["serial"],)).fetchone()
-            scan = con.execute(
-                "SELECT * FROM scans WHERE phone = ? ORDER BY id DESC LIMIT 1", (st["serial"],)
-            ).fetchone()
+            scan = phone.last_scan(con, st["serial"])
             rows, scores, layers, tags = phone.load(con, st["serial"])
             counts, kept = phone.evaluate(rows, scores, layers, tags)
             photos = [{**dict(r), "scores": scores.get(r["id"], {})} for r in kept]
@@ -275,6 +276,7 @@ def phone_page(request: Request, error: str | None = None, result: str | None = 
             "status": st,
             "info": info,
             "scan": scan,
+            "running": bool(scan and scan["status"] == "running"),
             "cost": scan and scan["tokens"] * phone.PRICE,
             "tags": list(tags.values()),
             "layers": list(zip(layers, counts)),
@@ -294,11 +296,9 @@ def phone_page(request: Request, error: str | None = None, result: str | None = 
 def phone_status():
     st = phone.status()
     with db.db() as con:
-        scan = st["serial"] and con.execute(
-            "SELECT status, photos_checked, photos_total, jev_calls FROM scans WHERE phone = ? ORDER BY id DESC LIMIT 1",
-            (st["serial"],),
-        ).fetchone()
-    return {"name": st["name"], "scan": dict(scan) if scan else None}
+        scan = st["serial"] and phone.last_scan(con, st["serial"])
+    keys = ("id", "status", "photos_checked", "photos_total", "jev_calls")
+    return {"name": st["name"], "scan": {k: scan[k] for k in keys} if scan else None}
 
 
 @app.post("/phone/layers")
@@ -309,6 +309,8 @@ async def save_layer(request: Request, layer_id: int | None = None):
     st = phone.status()
     if not st["serial"]:
         return phone_redirect(error=NOT_PLUGGED_IN)
+    if phone.running():  # a running scan reads the layers, so they must not change
+        return phone_redirect(error=BUSY)
     action = form.get("action", "save")
     phone.remember(st["serial"], st["name"])
     with db.db() as con:
@@ -343,6 +345,8 @@ def stop_scan(scan_id: int):
 
 @app.post("/phone/tags")
 def add_tag(name: str = Form(), text: str = Form(alias="prompt")):
+    if phone.running():
+        return phone_redirect(error=BUSY)
     if not name.strip() or not text.strip():
         return phone_redirect(error="A tag needs a name and a prompt.")
     with db.db() as con:
@@ -352,6 +356,8 @@ def add_tag(name: str = Form(), text: str = Form(alias="prompt")):
 
 @app.post("/phone/tags/{tag_id}/edit")
 def edit_tag(tag_id: int, text: str = Form(alias="prompt")):
+    if phone.running():  # a running scan reads the tags, so they must not change
+        return phone_redirect(error=BUSY)
     with db.db() as con:
         tag = con.execute("SELECT * FROM tags WHERE id = ? AND NOT archived", (tag_id,)).fetchone()
         if tag is None or tag["prompt"] is None:
@@ -365,6 +371,22 @@ def edit_tag(tag_id: int, text: str = Form(alias="prompt")):
                 conditions = [{**c, "tag": new_id if c["tag"] == tag_id else c["tag"]} for c in json.loads(layer["conditions"])]
                 con.execute("UPDATE layers SET conditions = ? WHERE id = ?", (json.dumps(conditions), layer["id"]))
     return phone_redirect()
+
+
+@app.post("/phone/tags/{tag_id}/delete")
+def delete_tag(tag_id: int):
+    """Delete a Jev tag and its scores. The layers stop using it. The built-in free tags cannot be deleted."""
+    if phone.running():
+        return phone_redirect(error=BUSY)
+    with db.db() as con:
+        tag = con.execute("SELECT * FROM tags WHERE id = ? AND NOT archived", (tag_id,)).fetchone()
+        if tag is None or tag["prompt"] is None:
+            raise HTTPException(404)
+        for layer in con.execute("SELECT id, conditions FROM layers").fetchall():
+            conditions = [c for c in json.loads(layer["conditions"]) if c["tag"] != tag_id]
+            con.execute("UPDATE layers SET conditions = ? WHERE id = ?", (json.dumps(conditions), layer["id"]))
+        con.execute("DELETE FROM tags WHERE id = ?", (tag_id,))  # the foreign key deletes the scores too
+    return phone_redirect(result=f'Deleted the tag "{tag["name"]}".')
 
 
 @app.get("/phone/photos/{photo_id}/preview")
@@ -385,6 +407,8 @@ def delete_phone_photos(photo: list[int] = Form([]), confirm_count: str = Form("
     st = phone.status()
     if not st["serial"]:
         return phone_redirect(error=NOT_PLUGGED_IN)
+    if phone.running():  # the scan uses the phone connection
+        return phone_redirect(error=BUSY)
     with db.db() as con:
         info = con.execute("SELECT * FROM phones WHERE serial = ?", (st["serial"],)).fetchone()
     mode = info["recently_deleted"] if info else None

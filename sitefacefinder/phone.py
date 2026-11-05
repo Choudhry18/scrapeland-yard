@@ -269,6 +269,23 @@ def start(serial: str, name: str, layer_id: int, limit: int) -> str | None:
     return None
 
 
+def running() -> set[int]:
+    """Return the ids of the scans that run in this server now."""
+    with _lock:
+        return set(_running)
+
+
+def last_scan(con, serial: str):
+    """Return the last scan of a phone. A scan that is "running" in the database but not in this server failed."""
+    scan = con.execute("SELECT * FROM scans WHERE phone = ? ORDER BY id DESC LIMIT 1", (serial,)).fetchone()
+    if scan and scan["status"] == "running" and scan["id"] not in running():
+        # The WHERE clause keeps a status that the scan wrote just now.
+        con.execute("UPDATE scans SET status = 'failed', error = ? WHERE id = ? AND status = 'running'",
+                    ("The server stopped during the scan. Apply the layer again to continue.", scan["id"]))
+        scan = con.execute("SELECT * FROM scans WHERE id = ?", (scan["id"],)).fetchone()
+    return scan
+
+
 def stop(scan_id: int):
     if event := _running.get(scan_id):
         event.set()

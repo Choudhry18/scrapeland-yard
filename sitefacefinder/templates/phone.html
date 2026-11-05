@@ -23,6 +23,29 @@
 {% endmacro %}
 
 {% block content %}
+<style>
+  .busy { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 16px; background: #0008; }
+  .busy[hidden] { display: none; }
+  .busy-box { background: Canvas; color: CanvasText; border-radius: 8px; padding: 24px; max-width: 420px; width: 100%; text-align: center; }
+  .spinner { width: 36px; height: 36px; margin: 0 auto; border: 4px solid #8884; border-top-color: #2e86de; border-radius: 50%; animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+</style>
+
+<!-- This screen covers the page while a scan or a delete runs. The page under it is inert. -->
+<div id="busy" class="busy" role="dialog" aria-modal="true" aria-labelledby="busy-title" {% if not running %}hidden{% endif %}>
+  <div class="busy-box">
+    <div class="spinner" aria-hidden="true"></div>
+    <h3 id="busy-title">Scan running</h3>
+    <p id="busy-text" aria-live="polite"></p>
+    <p class="muted">You can use the page again when this ends.</p>
+    {% if running %}
+    <form method="post" action="/phone/scan/{{ scan.id }}/stop" id="stop-form"><button>Stop the scan</button></form>
+    {% endif %}
+  </div>
+</div>
+
+<div id="page" {% if running %}inert{% endif %}>
 <datalist id="albums">{% for a in albums %}<option value="{{ a }}">{% endfor %}</datalist>
 <h2>Phone</h2>
 <p id="phone-status">{% if status.name %}{{ status.name }} is plugged in.{% else %}No iPhone is plugged in.{% endif %}</p>
@@ -62,11 +85,8 @@
 </p>
 {% if scan.note %}<p>{{ scan.note }}</p>{% endif %}
 {% if scan.error %}<p class="error">{{ scan.error }}</p>{% endif %}
-{% if scan.status == "running" %}
-<form method="post" action="/phone/scan/{{ scan.id }}/stop"><button>Stop</button></form>
 {% endif %}
-{% endif %}
-{% set busy = not status.name or (scan and scan.status == "running") %}
+{% set busy = not status.name or running %}
 {% for layer, count in layers %}
 <form method="post" action="/phone/layers/{{ layer.id }}" class="layer">
   <fieldset>
@@ -96,7 +116,7 @@
 
 <h3>Tags</h3>
 <table>
-  <tr><th>Tag</th><th>Prompt</th></tr>
+  <tr><th>Tag</th><th>Prompt</th><th></th></tr>
   {% for t in tags %}
   <tr>
     <td>{{ t.name }}</td>
@@ -107,11 +127,19 @@
       </form>
       {% else %}<span class="muted">Built in, no Jev call</span>{% endif %}
     </td>
+    <td>
+      {% if t.prompt %}
+      <form method="post" action="/phone/tags/{{ t.id }}/delete" class="delete-tag" data-name="{{ t.name }}">
+        <button aria-label="Delete the tag {{ t.name }}">Delete</button>
+      </form>
+      {% endif %}
+    </td>
   </tr>
   {% endfor %}
 </table>
+<h4 style="margin-bottom:0">Add a tag</h4>
 <form method="post" action="/phone/tags">
-  <label>New tag <input name="name" placeholder="receipt" required></label>
+  <label>Name <input name="name" placeholder="receipt" required></label>
   <label>Prompt <input name="prompt" placeholder="a photo of a paper receipt" required style="width:100%;max-width:480px"></label>
   <p><button>Add tag</button></p>
 </form>
@@ -138,8 +166,36 @@
   {% endfor %}
 </div>
 {% endif %}
+</div>
 
 <script>
+  const busy = document.getElementById("busy");
+
+  function showBusy(title, text) {
+    document.getElementById("busy-title").textContent = title;
+    document.getElementById("busy-text").textContent = text;
+    document.getElementById("page").inert = true;
+    busy.hidden = false;
+  }
+
+  function scanText(s) {
+    if (s.photos_total == null) return "Reading the photo list from the phone. A large phone can take a few minutes.";
+    return `Checked ${s.photos_checked} of ${s.photos_total} photos · ${s.jev_calls} Jev calls`;
+  }
+
+  // Show the screen at once when Apply is clicked, before the server answers.
+  // The timeout lets the browser send the form first.
+  document.addEventListener("submit", (event) => {
+    if (event.submitter?.value === "apply") setTimeout(() => showBusy("Starting the scan", "Reading the photo list from the phone."));
+  });
+
+  document.getElementById("stop-form")?.addEventListener("submit", (event) => {
+    setTimeout(() => {
+      event.target.querySelector("button").disabled = true;
+      showBusy("Stopping the scan", "The scan finishes the photos that it is on now.");
+    });
+  });
+
   const cards = [...document.querySelectorAll(".card")];
   const deleteForm = document.getElementById("delete-form");
 
@@ -179,15 +235,37 @@
     if (!confirm(`Delete ${n} photos? They go to Recently Deleted on the phone.`)) event.preventDefault();
   });
 
+  for (const form of document.querySelectorAll(".delete-tag")) {
+    form.addEventListener("submit", (event) => {
+      const text = `Delete the tag "${form.dataset.name}"? Its Jev scores are deleted too, and you cannot undo this. ` +
+        "The layers stop using it, so a layer that used it can keep more photos.";
+      if (!confirm(text)) event.preventDefault();
+    });
+  }
+
+  // This listener runs after the confirm steps above, so it sees a cancelled delete.
+  deleteForm?.addEventListener("submit", (event) => {
+    if (!event.defaultPrevented) setTimeout(() => showBusy("Deleting photos", "Keep the phone plugged in and unlocked."));
+  });
+
+  {% if running %}
+  document.getElementById("busy-text").textContent = scanText({{ {"photos_total": scan.photos_total, "photos_checked": scan.photos_checked, "jev_calls": scan.jev_calls}|tojson }});
+  {% endif %}
+
   setInterval(async () => {
-    const s = await (await fetch("/phone/status")).json();
-    if (Boolean(s.name) !== {{ (status.name is not none)|tojson }}) return location.reload();  // plugged in or out
-    {% if scan and scan.status == "running" %}
-    if (!s.scan || s.scan.status !== "running") return location.reload();
-    document.getElementById("scan-checked").textContent = s.scan.photos_checked;
-    document.getElementById("scan-total").textContent = s.scan.photos_total ?? "?";
-    document.getElementById("scan-calls").textContent = s.scan.jev_calls;
+    let s;
+    try {
+      s = await (await fetch("/phone/status")).json();
+    } catch {
+      return;  // the server does not answer now; try again at the next tick
+    }
+    if (Boolean(s.name) !== {{ (status.name is not none)|tojson }}) return location.assign("/phone");  // plugged in or out
+    {% if running %}
+    if (!s.scan || s.scan.status !== "running") return location.assign("/phone");  // the scan ended
+    if (!document.getElementById("stop-form").querySelector("button").disabled) {
+      document.getElementById("busy-text").textContent = scanText(s.scan);
+    }
     {% endif %}
-  }, 3000);
+  }, 2000);
 </script>
 {% endblock %}

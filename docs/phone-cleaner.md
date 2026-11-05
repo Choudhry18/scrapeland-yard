@@ -24,8 +24,10 @@ The Phone page sorts and cleans the photos on one iPhone. The user gives tags. T
 
 - A tag is a name and a prompt. The user edits the tags on the Phone page.
 - Each tag is one yes/no question to Jev. All the Jev tags of one layer go to Jev in one request for each photo.
+- The request puts only the photo in the Jev state. Each prompt goes in the text of its own question. All questions see the full state, so a prompt in the state can change the scores of the other tags.
 - A photo can have many tags or no tags.
 - A changed prompt makes a new tag. The tool archives the old tag and its scores.
+- The user can delete a Jev tag. The tool deletes its scores, and the layers stop using it. The user cannot delete a built-in tag that does not use Jev.
 - Built-in tags that use Jev: blurry, accidental shot, document or receipt, meme.
 - Built-in tags that do not use Jev: screenshot, near-duplicate, unpicked burst. In each group of near-duplicates, the sharpest photo is not a near-duplicate.
 
@@ -51,7 +53,9 @@ The Phone page sorts and cleans the photos on one iPhone. The user gives tags. T
 
 - A scan applies one layer. First, it gets the face count and the hash, if the layer needs them. Then it sends to Jev only the photos that pass all the free checks of the layer.
 - A scan copies the catalog and the Photos database from the phone again before it starts.
-- A scan runs in the background. It shows its progress and has a Stop button.
+- A scan runs in the background. While it runs, a screen covers the page. The screen shows the progress and has a Stop button.
+- While a scan runs, the server refuses changes to layers and tags, and refuses deletes.
+- If the server stops during a scan, the page marks that scan as failed.
 - Each scan has a Jev call limit. The default is 200. A limit of 0 makes a free scan.
 - The page shows the cost of the scan, from the token count that Jev returns.
 - A scan does not send a photo again for a tag that already has a score. It finds faces and hashes only for new photos.
