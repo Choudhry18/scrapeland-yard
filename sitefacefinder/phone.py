@@ -14,12 +14,15 @@ import numpy as np
 from . import db, faces, library, prompt
 from .iphone import STILLS, Helper, PhoneError
 
-FACE_SHARE = 0.02  # a face that covers less of the photo is in the background and does not count
+# All faces that the detector finds count. A 2% minimum missed real people: on a phone preview,
+# the faces in a group photo or a screenshot cover 0.1% to 2% of the photo.
+FACE_SHARE = 0.0
 SCAN_PREVIEW = 1024  # the long side that the scan asks for; an iPhone on iOS 26 sends 512 at most, and Jev accepts 280 to 1568
 REVIEW_PREVIEW = 400
 CUTOFF = 0.7
 JEV_LIMIT = 200
 PRICE = 0.042 / 1e6  # dollars for each Jev input token
+TOKENS_PER_CALL = 2300  # an estimate before a phone has scans: the tokens of a 512 px preview and 4 tags
 WORKERS = 6  # photos checked in parallel, so that the Jev calls overlap
 DUP_BITS = 6  # two hashes that differ in this many of 64 bits or fewer are near-duplicates
 DUP_WINDOW = 120  # shortcut: compares only photos taken within 2 minutes; compare all pairs if far-apart copies matter
@@ -205,40 +208,67 @@ def load(con, serial: str):
     return rows, scores, layers, tags
 
 
-def layer_pass(rows, scores: dict, layer: dict, tags: dict) -> tuple[list, list]:
-    """Return the photos that the layer keeps, and the photos that it cannot check yet.
+def layer_pass(rows, scores: dict, layer: dict, tags: dict) -> tuple[list, list, dict]:
+    """Return the photos that the layer keeps, the photos that it cannot check yet, and the count after each step.
 
-    The tool finds the built-in free tags here and adds them to scores. It finds near-duplicates
+    The steps are in the order of Apply: the filters, the free tag rules, and then the Jev tag rules.
+    The tool finds the free tags here and adds them to scores. It finds near-duplicates
     only among the photos that pass the filters of the layer.
     """
     f = layer["filters"]
+    counts = {"in": len(rows)}
     rows = [r for r in rows if meta_ok(r, f)]
-    unchecked = [r for r in rows if f.get("faces") and r["faces"] is None]
+    no_faces = [r for r in rows if f.get("faces") and r["faces"] is None]
     rows = [r for r in rows if faces_ok(r, f)]
-    free = {c["tag"]: tags[c["tag"]]["name"] for c in layer["conditions"] if tags[c["tag"]]["prompt"] is None}
-    dups = near_duplicates(rows) if "near-duplicate" in free.values() else {}
-    kept = []
+    free_rules = [c for c in layer["conditions"] if tags[c["tag"]]["prompt"] is None]
+    jev_rules = [c for c in layer["conditions"] if tags[c["tag"]]["prompt"] is not None]
+    names = {c["tag"]: tags[c["tag"]]["name"] for c in free_rules}
+    dups = near_duplicates(rows) if "near-duplicate" in names.values() else {}
+
+    def holds(s, rules):
+        return all((s[c["tag"]] >= c["cutoff"]) == (c["keep"] == "has") for c in rules)
+
+    no_hash, passed = [], []
     for r in rows:
         s = scores.setdefault(r["id"], {})
-        for tag, name in free.items():
+        for tag, name in names.items():
             value = {"screenshot": float(r["screenshot"]), "near-duplicate": dups.get(r["id"]),
                      "unpicked burst": float(bool(r["burst"]) and not r["burst_picked"])}.get(name)
             if value is not None:
                 s[tag] = value
-        if any(c["tag"] not in s for c in layer["conditions"]):
-            unchecked.append(r)
-        elif all((s[c["tag"]] >= c["cutoff"]) == (c["keep"] == "has") for c in layer["conditions"]):
-            kept.append(r)
-    return kept, unchecked
+        if any(c["tag"] not in s for c in free_rules):
+            no_hash.append(r)
+        elif holds(s, free_rules):
+            passed.append(r)
+    unasked = [r for r in passed if any(c["tag"] not in scores[r["id"]] for c in jev_rules)]
+    asked = [r for r in passed if all(c["tag"] in scores[r["id"]] for c in jev_rules)]
+    kept = [r for r in asked if holds(scores[r["id"]], jev_rules)]
+    counts.update(filters=len(rows), free=len(passed), scored=len(passed) - len(unasked), kept=len(kept),
+                  no_faces=len(no_faces), no_hash=len(no_hash), unasked=len(unasked),
+                  free_rules=bool(free_rules), jev_rules=bool(jev_rules))
+    counts["unchecked"] = len(no_faces) + len(no_hash) + len(unasked)
+    return kept, no_faces + no_hash + unasked, counts
+
+
+def describe(layer: dict, tags: dict) -> str:
+    """Return the filters and the tag rules of a layer in words."""
+    labels = {"screenshots": {"only": "Screenshots", "exclude": "Not screenshots"},
+              "faces": {"any": "With faces", "none": "No faces"},
+              "favorites": {"only": "Favorites", "exclude": "Not favorites"}}
+    f = layer["filters"]
+    words = [labels[k][f[k]] for k in labels if f.get(k)]
+    words += [f"{text} {f[k]}" for k, text in (("album", "Album"), ("from", "From"), ("to", "To")) if f.get(k)]
+    words += [f"{'with' if c['keep'] == 'has' else 'without'} {tags[c['tag']]['name']} ({c['cutoff']})"
+              for c in layer["conditions"]]
+    return " · ".join(words) or "No filters"
 
 
 def evaluate(rows, scores: dict, layers: list, tags: dict) -> tuple[list[dict], list]:
     """Send the photos through the layers in sequence. Return the counts of each layer and the photos that stay."""
     counts = []
     for layer in layers:
-        kept, unchecked = layer_pass(rows, scores, layer, tags)
-        counts.append({"in": len(rows), "kept": len(kept), "unchecked": len(unchecked)})
-        rows = kept
+        rows, _, layer_counts = layer_pass(rows, scores, layer, tags)
+        counts.append(layer_counts)
     return counts, rows
 
 
@@ -364,14 +394,14 @@ def _run(scan_id: int, serial: str, layer_id: int, stop: threading.Event):
 
         # Step 1: the free data, for the photos that pass the filters that need no preview.
         if f.get("faces") or any(tags[c["tag"]]["name"] == "near-duplicate" for c in free):
-            work(_free_data, [r for r in before if meta_ok(r, f) and r["hash"] is None])
+            work(_free_data, [r for r in before if meta_ok(r, f) and (r["hash"] is None or r["faces"] is None)])
             with db.db() as con:
                 rows, scores, layers, tags = load(con, serial)
             _, before = evaluate(rows, scores, layers[:index], tags)
 
         # Step 2: Jev, for the photos that pass all the free checks of the layer and have no score yet.
         if jev and not stop.is_set():
-            passed, _ = layer_pass(before, scores, {**layer, "conditions": free}, tags)
+            passed, _, _ = layer_pass(before, scores, {**layer, "conditions": free}, tags)
             todo = [(r, {str(t): jev[t]["prompt"] for t in jev if t not in scores.get(r["id"], {})}) for r in passed]
             work(lambda item: _ask(scan_id, *item), [item for item in todo if item[1]])
         status, error = ("cancelled" if stop.is_set() and not limit_reached.is_set() else "done"), None

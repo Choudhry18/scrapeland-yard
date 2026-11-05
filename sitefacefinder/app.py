@@ -257,13 +257,20 @@ BUSY = "A scan is running. Wait for it to finish, or stop it."
 @app.get("/phone")
 def phone_page(request: Request, error: str | None = None, result: str | None = None, ask: bool = False):
     st = phone.status()
-    info, scan, photos, albums, layers, counts, tags = None, None, [], set(), [], [], {}
+    info, scan, photos, albums, layers, counts, tags, applied = None, None, [], set(), [], [], {}, set()
+    per_call = phone.TOKENS_PER_CALL
     with db.db() as con:
         if st["serial"]:
             info = con.execute("SELECT * FROM phones WHERE serial = ?", (st["serial"],)).fetchone()
             scan = phone.last_scan(con, st["serial"])
             rows, scores, layers, tags = phone.load(con, st["serial"])
             counts, kept = phone.evaluate(rows, scores, layers, tags)
+            calls, tokens = con.execute(
+                "SELECT SUM(jev_calls), SUM(tokens) FROM scans WHERE phone = ?", (st["serial"],)).fetchone()
+            per_call = tokens / calls if calls else phone.TOKENS_PER_CALL
+            applied = {layer for (layer,) in con.execute(
+                "SELECT json_extract(filters, '$.layer') FROM scans WHERE phone = ? AND status IN ('done', 'cancelled')",
+                (st["serial"],))}
             photos = [{**dict(r), "scores": scores.get(r["id"], {})} for r in kept]
             for r in rows:
                 albums.update(json.loads(r["albums"] or "[]"))
@@ -279,7 +286,10 @@ def phone_page(request: Request, error: str | None = None, result: str | None = 
             "running": bool(scan and scan["status"] == "running"),
             "cost": scan and scan["tokens"] * phone.PRICE,
             "tags": list(tags.values()),
-            "layers": list(zip(layers, counts)),
+            "layers": [({**x, "text": phone.describe(x, tags)}, c) for x, c in zip(layers, counts)],
+            "applied": applied,
+            "per_call": per_call,
+            "price": phone.PRICE,
             "narrowed": any(x["filters"] or x["conditions"] for x in layers),
             "photos": photos,
             "albums": sorted(albums),
@@ -414,8 +424,6 @@ def delete_phone_photos(photo: list[int] = Form([]), confirm_count: str = Form("
     mode = info["recently_deleted"] if info else None
     if not photo:
         return phone_redirect(error="Select the photos to delete.")
-    if mode is None and len(photo) != 1:
-        return phone_redirect(error="The first delete on a phone is a test with one photo. Select one photo.")
     if mode == 0 and confirm_count != str(len(photo)):
         return phone_redirect(error="Deletes on this phone are permanent. Type the number of photos to confirm.")
     try:
@@ -427,7 +435,7 @@ def delete_phone_photos(photo: list[int] = Form([]), confirm_count: str = Form("
         text += f" Not on the phone now: {', '.join(done['missing'])}."
     if done["failed"]:
         text += f" The phone did not delete: {', '.join(done['failed'])}."
-    return phone_redirect(result=text, ask=int(mode is None and done["deleted"] == 1))
+    return phone_redirect(result=text, ask=int(mode is None and done["deleted"] > 0))
 
 
 @app.post("/phone/recently-deleted")

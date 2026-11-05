@@ -28,6 +28,8 @@
   .busy[hidden] { display: none; }
   .busy-box { background: Canvas; color: CanvasText; border-radius: 8px; padding: 24px; max-width: 420px; width: 100%; text-align: center; }
   .spinner { width: 36px; height: 36px; margin: 0 auto; border: 4px solid #8884; border-top-color: #2e86de; border-radius: 50%; animation: spin 0.9s linear infinite; }
+  details.layer { border: 1px solid #8886; border-radius: 6px; padding: 8px 12px; margin: 12px 0; }
+  details.layer > summary { cursor: pointer; line-height: 1.6; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 </style>
@@ -53,8 +55,8 @@
 {% if result %}<p><strong>{{ result }}</strong></p>{% endif %}
 
 {% if ask %}
-<p>Look in Recently Deleted on the phone. Is the photo there?</p>
-<form method="post" action="/phone/recently-deleted" style="display:inline"><button name="answer" value="yes">Yes, it is in Recently Deleted</button></form>
+<p>Look in Recently Deleted on the phone. Are the deleted photos there?</p>
+<form method="post" action="/phone/recently-deleted" style="display:inline"><button name="answer" value="yes">Yes, they are in Recently Deleted</button></form>
 <form method="post" action="/phone/recently-deleted" style="display:inline"><button name="answer" value="no">No, the delete is permanent</button></form>
 {% endif %}
 
@@ -78,30 +80,45 @@
 <p class="muted">Each layer gets only the photos that the layers above it keep. Apply first does the free checks of a layer. Then it sends to Jev only the photos that pass them. Photos in the Hidden album are not visible over USB.</p>
 {% if scan %}
 <p>
-  Last scan: <strong id="scan-status">{{ scan.status }}</strong> ·
-  <span id="scan-checked">{{ scan.photos_checked }}</span> of <span id="scan-total">{{ scan.photos_total or '?' }}</span> photos ·
-  <span id="scan-calls">{{ scan.jev_calls }}</span> Jev calls ·
-  {{ scan.tokens }} tokens (about ${{ '%.4f'|format(cost) }})
+  Last scan: <strong>{{ scan.status }}</strong> ·
+  {{ scan.jev_calls }} Jev calls · {{ scan.tokens }} tokens (about ${{ '%.4f'|format(cost) }})
 </p>
 {% if scan.note %}<p>{{ scan.note }}</p>{% endif %}
 {% if scan.error %}<p class="error">{{ scan.error }}</p>{% endif %}
 {% endif %}
 {% set busy = not status.name or running %}
 {% for layer, count in layers %}
-<form method="post" action="/phone/layers/{{ layer.id }}" class="layer">
-  <fieldset>
-    <legend>Layer {{ loop.index }}: keeps {{ count.kept }} of {{ count.in }} photos{% if count.unchecked %}, {{ count.unchecked }} not checked yet{% endif %}</legend>
+<details class="layer" {% if layer.id not in applied %}open{% endif %}>
+  <summary>
+    <strong>Layer {{ loop.index }}:</strong> {{ layer.text }}<br>
+    <span class="muted">
+      {{ count.in }} photos in
+      → {{ count.filters }} pass the filters
+      {%- if count.free_rules %} → {{ count.free }} pass the free tag rules{% endif %}
+      {%- if count.jev_rules %} → {{ count.scored }} have Jev scores{% endif %}
+      → <strong>{{ count.kept }} kept</strong>
+    </span>
+    {% if count.unchecked %}
+    <br><span>Not checked yet:
+      {%- if count.no_faces %} {{ count.no_faces }} have no face count.{% endif %}
+      {%- if count.no_hash %} {{ count.no_hash }} have no hash for the near-duplicate check.{% endif %}
+      {%- if count.unasked %} {{ count.unasked }} are not asked Jev yet.{% endif %}
+      Apply again to check them.</span>
+    {% endif %}
+  </summary>
+  <form method="post" action="/phone/layers/{{ layer.id }}">
     {{ filter_fields(layer.filters) }}
     {% for c in layer.conditions %}{{ condition_fields(c) }}{% endfor %}
     {{ condition_fields(none) }}
     <p>
       <button name="action" value="save">Save</button>
-      <label style="display:inline;font-weight:normal">Jev call limit <input type="number" name="jev_limit" value="{{ jev_limit }}" min="0" required style="width:6em"></label>
+      <label style="display:inline;font-weight:normal">Jev call limit <input type="number" name="jev_limit" value="{{ jev_limit }}" min="0" required style="width:6em" data-unasked="{{ count.unasked|default(0) }}"></label>
+      <span class="muted estimate" aria-live="polite"></span>
       <button name="action" value="apply" {% if busy %}disabled{% endif %}>Apply</button>
       <button name="action" value="remove" formnovalidate>Remove</button>
     </p>
-  </fieldset>
-</form>
+  </form>
+</details>
 {% endfor %}
 {% if status.name %}
 <form method="post" action="/phone/layers">
@@ -199,6 +216,21 @@
   const cards = [...document.querySelectorAll(".card")];
   const deleteForm = document.getElementById("delete-form");
 
+  // Estimate the cost of Apply: the calls are the limit or the photos not asked yet, whichever is smaller.
+  const perCall = {{ per_call|default(2300)|round|int }};
+  const price = {{ price|default(0.000000042) }};
+  for (const input of document.querySelectorAll("input[data-unasked]")) {
+    const out = input.closest("p").querySelector(".estimate");
+    const show = () => {
+      const unasked = Number(input.dataset.unasked);
+      const calls = Math.min(Number(input.value) || 0, unasked);
+      out.textContent = `About ${calls} Jev calls × ${perCall} tokens ≈ $${(calls * perCall * price).toFixed(4)}`
+        + (Number(input.value) > unasked ? ` (${unasked} photos are not asked yet)` : "");
+    };
+    input.addEventListener("input", show);
+    show();
+  }
+
   function ticked() {
     return cards.filter((c) => c.querySelector("input").checked).length;
   }
@@ -218,12 +250,8 @@
       return;
     }
     if (mode === null) {
-      if (n !== 1) {
-        alert("The first delete on a phone is a test with one photo. Tick one photo.");
-        event.preventDefault();
-      } else if (!confirm("Delete 1 photo as a test? After the delete, look in Recently Deleted on the phone.")) {
-        event.preventDefault();
-      }
+      const text = `Delete ${n} photos? The tool does not know yet if they go to Recently Deleted. The delete can be permanent.`;
+      if (!confirm(text)) event.preventDefault();
       return;
     }
     if (mode === 0) {

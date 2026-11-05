@@ -33,7 +33,7 @@ The Phone page sorts and cleans the photos on one iPhone. The user gives tags. T
 
 ## Filters
 
-- Faces: none or any. The tool finds faces on the Mac. It ignores faces that are smaller than 2% of the photo. It does not identify people.
+- Faces: none or any. The tool finds faces on the Mac. All faces that the detector finds count, also small faces. It does not identify people.
 - Screenshots: only, or exclude.
 - Date range: the date that the photo was taken. If the photo has no camera date, the tool uses the file date.
 - Favorites and album: these filters need a read-only copy of `Photos.sqlite` from the phone. If the tool cannot read it, these filters stop with an error, and the tool guesses screenshots.
@@ -69,7 +69,8 @@ The Phone page sorts and cleans the photos on one iPhone. The user gives tags. T
 - The user unticks the photos to keep, and confirms in a dialog.
 - Before the delete, the tool finds each photo on the phone again. It shows the photos that it cannot find.
 - The tool deletes all the files of a photo together: the still, the video part of a Live Photo, the edited version, and the `.AAE` file.
-- The first delete on each phone is a test with one photo. The user tells the tool if the photo is in Recently Deleted. If deletes are permanent, the dialog shows "PERMANENT" and the user types the number of photos.
+- After the first delete on each phone, the user tells the tool if the photos are in Recently Deleted. Until then, the dialog says that the delete can be permanent. If deletes are permanent, the dialog shows "PERMANENT" and the user types the number of photos.
+- Before Apply, the page shows an estimate of the Jev cost. The estimate is the smaller of the Jev call limit and the photos not asked yet, times the average tokens for each call on this phone.
 
 ## Not in version 1
 

@@ -190,7 +190,7 @@ first = add_layer({"screenshots": "exclude", "faces": "none"}, [])
 s = scan(first, 0)
 assert (s["status"], s["jev_calls"], s["photos_checked"]) == ("done", 0, 2), dict(s)  # previews for the 2 non-screenshots
 counts, kept = state()
-assert counts == [{"in": 3, "kept": 2, "unchecked": 0}], counts  # the hidden photo is not stored
+assert [(c["in"], c["filters"], c["kept"], c["unchecked"]) for c in counts] == [(3, 2, 2, 0)], counts  # the hidden photo is not stored
 
 with db.db() as con:
     ids = {r["name"]: r["id"] for r in con.execute("SELECT * FROM phone_photos")}
@@ -198,20 +198,27 @@ assert "IMG_0004.HEIC" not in ids  # hidden
 
 # Layer 2 asks Jev about one tag, only for the 2 photos that layer 1 keeps. The limit stops it after 1 call.
 second = add_layer({}, [{"tag": tag["meme"], "keep": "has_not", "cutoff": 0.5}])
-assert state()[0][1] == {"in": 2, "kept": 0, "unchecked": 2}
+c = state()[0][1]
+assert (c["in"], c["scored"], c["kept"], c["unasked"]) == (2, 0, 0, 2), c
 s = scan(second, 1)
 assert (s["jev_calls"], s["note"]) == (1, "Stopped at the Jev call limit. Apply the layer again to continue."), dict(s)
 assert [list(c) for c in calls] == [[str(tag["meme"])]]  # only the tag of the layer
 s = scan(second, 10)
 assert (s["status"], s["jev_calls"]) == ("done", 1), dict(s)  # only the photo without a score
-assert state()[0][1] == {"in": 2, "kept": 0, "unchecked": 0}  # every score is 0.9, so no photo is "not a meme"
+c = state()[0][1]
+assert (c["in"], c["scored"], c["kept"], c["unchecked"]) == (2, 2, 0, 0), c  # every score is 0.9, so no photo is "not a meme"
 
 # Layer 3 uses the free tags. The previews are all the same, so the photos close in time are near-duplicates.
 with db.db() as con:
     con.execute("UPDATE layers SET conditions = '[]' WHERE id = ?", (second,))
 third = add_layer({}, [{"tag": tag["near-duplicate"], "keep": "has", "cutoff": 0.5}])
 counts, kept = state()
-assert counts[2] == {"in": 2, "kept": 1, "unchecked": 0}, counts  # IMG_E0001 and IMG_0005 are a pair; one is sharpest
+assert (counts[2]["in"], counts[2]["free"], counts[2]["kept"], counts[2]["unchecked"]) == (2, 1, 1, 0), counts  # IMG_E0001 and IMG_0005 are a pair; one is sharpest
+
+with db.db() as con:
+    _, _, layers, tags = phone.load(con, "SERIAL1")
+assert phone.describe(layers[0], tags) == "Not screenshots · No faces"
+assert phone.describe(layers[2], tags) == "with near-duplicate (0.5)"
 
 # The favorites filter needs the Photos database.
 library.load = lambda: (None, "the phone did not send its Photos database")

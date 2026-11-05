@@ -30,7 +30,7 @@ Each layer gets only the photos that the layer before it keeps. Thus put the fre
 
 The Phone page needs `afcclient` from libimobiledevice (`brew install libimobiledevice`). The tool uses it to read a copy of the Photos database of the phone, for favorites, albums, and screenshots. Without it, the scan still runs, but screenshots are a guess and the favorites and album filters do not work.
 
-The tool gets small previews from the phone. It does not copy the photos to the Mac. It sends the previews to TypeSafe Jev for the tags that use Jev. The first delete on each phone is a test with one photo.
+The tool gets small previews from the phone. It does not copy the photos to the Mac. It sends the previews to TypeSafe Jev for the tags that use Jev. Deletes over USB can be permanent. On the test phone, they did not go to Recently Deleted.
 
 ## How the tool finds images
 
