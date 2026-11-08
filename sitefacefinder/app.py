@@ -1,7 +1,9 @@
 """The local web UI."""
 
+import io
 import json
 import shutil
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -171,6 +173,27 @@ def search_status(search_id: int):
         "source": s["source"],
         "matches": count,
     }
+
+
+@app.get("/searches/{search_id}/download")
+def download_matches(search_id: int, face: float = 0, prompt: float = 0):
+    """Return a zip of the matched images whose scores are at or above the cutoffs."""
+    with db.db() as con:
+        get_search(con, search_id)
+        paths = con.execute(
+            "SELECT path FROM matches WHERE search_id = ?"
+            " AND (face_score IS NULL OR face_score >= ?) AND (prompt_score IS NULL OR prompt_score >= ?)",
+            (search_id, face, prompt),
+        ).fetchall()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:  # the images are JPEGs already, so no compression
+        for (path,) in paths:
+            zf.write(db.DATA / path, Path(path).name)
+    return Response(
+        buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="search-{search_id}-matches.zip"'},
+    )
 
 
 @app.post("/searches/{search_id}/photos")

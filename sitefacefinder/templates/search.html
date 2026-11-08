@@ -23,7 +23,7 @@
 <label for="{{ name }}-cutoff">{{ label }}: <span id="{{ name }}-cutoff-value"></span></label>
 <input type="range" id="{{ name }}-cutoff" data-score-name="{{ name }}" min="{{ floor }}" max="1" step="0.01" value="{{ cutoff }}">
 {% endfor %}
-<p><span id="shown"></span> of {{ matches|length }} shown</p>
+<p><span id="shown"></span> of {{ matches|length }} shown · <a id="download" href="/searches/{{ search.id }}/download">Download the shown images</a></p>
 
 <div class="grid">
   {% for m in matches %}
@@ -61,6 +61,8 @@
       try { sessionStorage.setItem(key(slider), slider.value); } catch {}
     }
     document.getElementById("shown").textContent = shown;
+    document.getElementById("download").href =
+      `/searches/{{ search.id }}/download?` + new URLSearchParams(sliders.map((s) => [s.dataset.scoreName, s.value]));
   }
   filter();
 
