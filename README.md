@@ -1,32 +1,43 @@
+---
+sdk: docker
+app_port: 7860
+---
+
 # siteFaceFinder
 
-siteFaceFinder finds images on one website. It is a personal tool that runs on your computer. A search has a face check, a prompt check, or both:
+siteFaceFinder searches one website for photos of a person, or for images that match a text description. You give a start URL and reference photos, a prompt, or both. The tool collects the images on the site and shows the matches.
 
-- The face check finds images of one person. Use it only to search for yourself or for people who agree to the search.
-- The prompt check finds images that show what a text prompt describes. The tool sends each image to TypeSafe Jev for this check.
+Face matching runs with [InsightFace](https://github.com/deepinsight/insightface) on the machine that runs the tool. The prompt check sends each site image to TypeSafe Jev. Reference photos never go to Jev.
 
-## Run the tool
+Use the face search only for yourself, or for people who agree to the search.
 
-You must have [uv](https://docs.astral.sh/uv/) on your computer.
+## Run it
 
-1. To use the prompt check, put your TypeSafe API key in a `.env` file in the project folder: `TYPESAFE_API_KEY=...`. Git ignores this file.
-2. Start the server with `uv run uvicorn sitefacefinder.app:app`.
-3. Open http://127.0.0.1:8000 in a browser.
+You need [uv](https://docs.astral.sh/uv/).
 
-The first search downloads the InsightFace `buffalo_l` models (approximately 280 MB) to `~/.insightface`. The tool keeps searches, reference photos, and matched images in the `data/` folder. Git ignores this folder.
+```sh
+uv run uvicorn sitefacefinder.app:app
+```
 
-## How the tool finds images
+Then open http://127.0.0.1:8000.
 
-The tool has two image sources and picks one per search.
+For the prompt check, put your TypeSafe API key in a `.env` file:
 
-1. [gallery-dl](https://github.com/mikf/gallery-dl), when it has an extractor for the start URL. This covers Instagram, X, Reddit, Flickr, Wikimedia Commons, and many other sites. gallery-dl talks to each site's API and does not need a browser. The depth setting has no effect here. The page limit counts posts.
-2. The custom crawler, for every other site, and when gallery-dl finds no images at the start URL. The crawler follows links on the site to the given depth and collects `<img>` and `og:image` tags.
+```
+TYPESAFE_API_KEY=...
+```
 
-The search page shows which source ran.
+The first face search downloads the InsightFace `buffalo_l` models (about 280 MB) to `~/.insightface`. The tool keeps searches, reference photos, and matched images in `data/`.
 
-### Sites that need a login, such as Instagram
+## How it finds images
 
-gallery-dl reads its own configuration file, `~/.config/gallery-dl/config.json`. Put the login cookies and the request delay there. The tool does not override these settings. An example that reads the cookies from Chrome and waits between requests:
+If [gallery-dl](https://github.com/mikf/gallery-dl) supports the start URL, the tool uses gallery-dl. It supports Instagram, X, Reddit, Flickr, Wikimedia Commons, and many other sites. For these sites, the page limit counts posts, and the depth has no effect.
+
+For all other sites, a built-in crawler follows links to the given depth. It collects the images from `<img>` and `og:image` tags. The crawler also runs when gallery-dl finds no images. The search page shows which source ran.
+
+### Sites that need a login
+
+gallery-dl reads its own config file, `~/.config/gallery-dl/config.json`. Put the login cookies and the request delays there. This example reads the Instagram cookies from Chrome and waits 3 to 6 seconds between requests:
 
 ```json
 {
@@ -39,24 +50,49 @@ gallery-dl reads its own configuration file, `~/.config/gallery-dl/config.json`.
 }
 ```
 
-Run `uv run gallery-dl --config-create` to create the file, and `uv run gallery-dl --no-download --print "{extension}" <url>` to test a URL by hand. Automated access with your own account is against the terms of most social sites, and the site can restrict the account. Keep the delays long and the number of accounts small.
+To test a URL, run `uv run gallery-dl --no-download --print "{extension}" <url>`.
 
-## Before you deploy
+Automated access with your own account is against the terms of most social sites. The site can restrict your account.
 
-These items are not necessary during development. Complete them before other people can use the tool.
+## Deploy to Hugging Face Spaces
 
-- Add a consent checkbox to the search form: "This person agreed to be searched for."
-- Add a notice to the UI that tells what the tool is for.
-- Decide the crawl rules for `robots.txt` and for the delay between requests.
-- Replace the InsightFace models if the tool becomes commercial. The license of the pretrained models permits only non-commercial use.
+The `Dockerfile` builds the app for a Hugging Face Docker Space. The YAML block at the top of this file configures the Space. The free CPU tier is sufficient.
 
-## Notes for later
+1. Create a Space with the Docker SDK and the blank template.
+2. In the settings of the Space, add the secret `SITE_PASSWORD`. For the prompt check, also add `TYPESAFE_API_KEY`.
+3. Push the code to the Space. For the Git password, use a Hugging Face access token with write permission.
 
-- The crawler collects images from `<img>` tags and `og:image` tags only. Other image sources, such as CSS backgrounds, can come later.
-- The crawler fetches plain HTML. For sites that load images with JavaScript and that gallery-dl does not support, examine a headless browser, Browserbase, or Cloudflare Browser Run.
-- All face processing is local. A cloud face API can give better quality, but it sends face data to a third party.
-- The prompt check sends the images of the site to Jev. It never sends reference photos or face data. Jev image input is experimental.
-- The prompt check skips images with a side shorter than 280 pixels, because Jev does not accept them.
-- The default prompt check limit is 500 images. Change it when the Jev prices are known.
-- The tool keeps a copy of each matched image. A delete policy is not decided yet.
-- The only automated check is `uv run python -m tests.check_prompt`.
+   ```sh
+   git remote add space https://huggingface.co/spaces/<user>/<space>
+   git push space main
+   ```
+
+4. Open `https://<user>-<space>.hf.space`. Use this direct URL, because some browsers block the password prompt in the frame of the Space page.
+
+The browser asks for `SITE_PASSWORD` and ignores the user name. On a Space, the server does not start without this password. Without it, any visitor can run searches and spend your Jev credits.
+
+The free tier has these limits:
+
+- The disk is not persistent. A restart deletes all searches. To keep them, add persistent storage and set the variable `SFF_DATA_DIR=/data`.
+- The Space sleeps after 48 hours without visitors.
+- Face matching runs on the CPU. It is slower than on a Mac.
+- gallery-dl cannot read browser cookies on the Space. Sites that need a login do not work.
+
+To test the image on your computer:
+
+```sh
+docker build -t sitefacefinder .
+docker run -p 7860:7860 -e SITE_PASSWORD=test sitefacefinder
+```
+
+## Tests
+
+```sh
+uv run python -m tests.check_prompt
+```
+
+## Model license
+
+The license of the InsightFace pretrained models permits only non-commercial use.
+
+`docs/notes.md` has the open design questions. `GLOSSARY.md` defines the terms in the code.
