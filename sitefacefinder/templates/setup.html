@@ -42,6 +42,9 @@
 
 {% for problem in problems %}<p class="problem">{{ problem }}</p>{% endfor %}
 <form method="post" action="/searches/{{ search.id }}/start">
+  {% if search.face_check %}
+  <label><input type="checkbox" name="consent" value="true" required> The person in the photos is me, or this person agreed to the search.</label>
+  {% endif %}
   <p><button {{ 'disabled' if problems }}>Start search</button></p>
 </form>
 <form method="post" action="/searches/{{ search.id }}/delete"><button>Delete search</button></form>

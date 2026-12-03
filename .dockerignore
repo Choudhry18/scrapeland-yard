@@ -1,0 +1,7 @@
+.git
+.venv
+.env
+data
+claude-drafts
+**/__pycache__
+.DS_Store

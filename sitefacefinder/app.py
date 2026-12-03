@@ -1,7 +1,10 @@
 """The local web UI."""
 
+import base64
 import io
 import json
+import os
+import secrets
 import shutil
 import zipfile
 from contextlib import asynccontextmanager
@@ -22,6 +25,11 @@ load_dotenv()  # reads TYPESAFE_API_KEY from the .env file of the project, if on
 MAX_PHOTOS = 5
 PROMPT_LIMIT = 500  # shortcut: a guess, pick the default from the Jev prices
 
+# On a server, set SITE_PASSWORD. Without it, any visitor can start searches and use the Jev credits.
+PASSWORD = os.environ.get("SITE_PASSWORD")
+if os.environ.get("SPACE_ID") and not PASSWORD:  # Hugging Face sets SPACE_ID in each Space
+    raise RuntimeError("Set the SITE_PASSWORD secret of the Space. Without it, any visitor can use the tool.")
+
 
 @asynccontextmanager
 async def lifespan(app):
@@ -33,6 +41,20 @@ app = FastAPI(lifespan=lifespan)
 db.DATA.mkdir(exist_ok=True)
 app.mount("/files", StaticFiles(directory=db.DATA), name="files")
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+
+
+@app.middleware("http")
+async def check_password(request: Request, call_next):
+    """Ask for SITE_PASSWORD with HTTP Basic auth, when it is set. The tool ignores the user name."""
+    if PASSWORD:
+        scheme, _, value = request.headers.get("authorization", "").partition(" ")
+        try:
+            given = base64.b64decode(value).decode().partition(":")[2]
+        except ValueError:
+            given = ""
+        if scheme.lower() != "basic" or not secrets.compare_digest(given.encode(), PASSWORD.encode()):
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="siteFaceFinder"'})
+    return await call_next(request)
 
 
 def redirect(url: str):
@@ -243,11 +265,14 @@ def face_crop(photo_id: int, index: int):
 
 
 @app.post("/searches/{search_id}/start")
-def start_search(search_id: int):
+def start_search(search_id: int, consent: bool = Form(False)):
     with db.db() as con:
-        refs, problems = check_photos(get_search(con, search_id), get_photos(con, search_id))
+        s = get_search(con, search_id)
+        refs, problems = check_photos(s, get_photos(con, search_id))
     if problems:
         return redirect(f"/searches/{search_id}")
+    if s["face_check"] and not consent:
+        return redirect(f"/searches/{search_id}?error=Confirm that the person agreed to the search.")
     if error := search.start(search_id, refs):
         return redirect(f"/searches/{search_id}?error={error}")
     return redirect(f"/searches/{search_id}")

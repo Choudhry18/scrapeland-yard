@@ -1,10 +1,12 @@
 """SQLite storage for searches, reference photos and matches."""
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parent.parent / "data"
+# SFF_DATA_DIR moves the data folder, for example to a persistent disk on a server.
+DATA = Path(os.environ.get("SFF_DATA_DIR") or Path(__file__).resolve().parent.parent / "data")
 DB_PATH = DATA / "sitefacefinder.db"
 
 SCHEMA = """
