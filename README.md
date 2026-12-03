@@ -1,6 +1,8 @@
 ---
-sdk: docker
-app_port: 7860
+sdk: gradio
+sdk_version: 6.33.0
+python_version: "3.12"
+app_file: app.py
 ---
 
 # Scrapeland Yard
@@ -56,16 +58,18 @@ Automated access with your own account is against the terms of most social sites
 
 ## Deploy to Hugging Face Spaces
 
-The `Dockerfile` builds the app for a Hugging Face Docker Space. The YAML block at the top of this file configures the Space. The free CPU tier is sufficient.
+The tool runs on a free Gradio Space. It does not use the Gradio UI. The Space runs `app.py`, which starts the same server as on your computer. The YAML block at the top of this file configures the Space. The Space installs the packages in `requirements.txt` and `packages.txt`.
 
-1. Create a Space with the Docker SDK and the blank template.
+1. Create a Space with the Gradio SDK, the blank template, and the free CPU hardware.
 2. In the settings of the Space, add the secret `SITE_PASSWORD`. For the prompt check, also add `TYPESAFE_API_KEY`.
 3. Push the code to the Space. For the Git password, use a Hugging Face access token with write permission.
 
    ```sh
    git remote add space https://huggingface.co/spaces/<user>/<space>
-   git push space main
+   git push --force space main
    ```
+
+   The Space starts with a commit of its own. `--force` replaces that commit.
 
 4. Open `https://<user>-<space>.hf.space`. Use this direct URL, because some browsers block the password prompt in the frame of the Space page.
 
@@ -75,14 +79,14 @@ The free tier has these limits:
 
 - The disk is not persistent. A restart deletes all searches. To keep them, add persistent storage and set the variable `SCRAPELAND_DATA_DIR=/data`.
 - The Space sleeps after 48 hours without visitors.
+- After each start, the first face search downloads the InsightFace models again.
 - Face matching runs on the CPU. It is slower than on a Mac.
 - gallery-dl cannot read browser cookies on the Space. Sites that need a login do not work.
 
-To test the image on your computer:
+After a change to the dependencies, make `requirements.txt` again:
 
 ```sh
-docker build -t scrapeland-yard .
-docker run -p 7860:7860 -e SITE_PASSWORD=test scrapeland-yard
+uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o requirements.txt
 ```
 
 ## Tests
