@@ -10,8 +10,8 @@ import cv2
 import httpx
 import numpy as np
 
-from sitefacefinder import db, prompt, search
-from sitefacefinder.crawl import crawl
+from scrapeland_yard import db, prompt, search
+from scrapeland_yard.crawl import crawl
 
 
 def image(h, w):

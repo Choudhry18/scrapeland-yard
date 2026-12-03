@@ -3,9 +3,9 @@ sdk: docker
 app_port: 7860
 ---
 
-# siteFaceFinder
+# Scrapeland Yard
 
-siteFaceFinder searches one website for photos of a person, or for images that match a text description. You give a start URL and reference photos, a prompt, or both. The tool collects the images on the site and shows the matches.
+Scrapeland Yard searches one website for photos of a person, or for images that match a text description. You give a start URL and reference photos, a prompt, or both. The tool collects the images on the site and shows the matches.
 
 Face matching runs with [InsightFace](https://github.com/deepinsight/insightface) on the machine that runs the tool. The prompt check sends each site image to TypeSafe Jev. Reference photos never go to Jev.
 
@@ -16,7 +16,7 @@ Use the face search only for yourself, or for people who agree to the search.
 You need [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv run uvicorn sitefacefinder.app:app
+uv run uvicorn scrapeland_yard.app:app
 ```
 
 Then open http://127.0.0.1:8000.
@@ -73,7 +73,7 @@ The browser asks for `SITE_PASSWORD` and ignores the user name. On a Space, the 
 
 The free tier has these limits:
 
-- The disk is not persistent. A restart deletes all searches. To keep them, add persistent storage and set the variable `SFF_DATA_DIR=/data`.
+- The disk is not persistent. A restart deletes all searches. To keep them, add persistent storage and set the variable `SCRAPELAND_DATA_DIR=/data`.
 - The Space sleeps after 48 hours without visitors.
 - Face matching runs on the CPU. It is slower than on a Mac.
 - gallery-dl cannot read browser cookies on the Space. Sites that need a login do not work.
@@ -81,8 +81,8 @@ The free tier has these limits:
 To test the image on your computer:
 
 ```sh
-docker build -t sitefacefinder .
-docker run -p 7860:7860 -e SITE_PASSWORD=test sitefacefinder
+docker build -t scrapeland-yard .
+docker run -p 7860:7860 -e SITE_PASSWORD=test scrapeland-yard
 ```
 
 ## Tests

@@ -1208,7 +1208,7 @@ wheels = [
 ]
 
 [[package]]
-name = "sitefacefinder"
+name = "scrapeland-yard"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

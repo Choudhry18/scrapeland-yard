@@ -1,6 +1,6 @@
-# siteFaceFinder
+# Scrapeland Yard
 
-siteFaceFinder finds images on one website. A search can look for one person, for the content that a prompt describes, or for both.
+Scrapeland Yard finds images on one website. A search can look for one person, for the content that a prompt describes, or for both.
 
 ## Language
 

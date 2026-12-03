@@ -53,7 +53,7 @@ async def check_password(request: Request, call_next):
         except ValueError:
             given = ""
         if scheme.lower() != "basic" or not secrets.compare_digest(given.encode(), PASSWORD.encode()):
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="siteFaceFinder"'})
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Scrapeland Yard"'})
     return await call_next(request)
 
 

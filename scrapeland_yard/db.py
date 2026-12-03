@@ -5,9 +5,9 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-# SFF_DATA_DIR moves the data folder, for example to a persistent disk on a server.
-DATA = Path(os.environ.get("SFF_DATA_DIR") or Path(__file__).resolve().parent.parent / "data")
-DB_PATH = DATA / "sitefacefinder.db"
+# SCRAPELAND_DATA_DIR moves the data folder, for example to a persistent disk on a server.
+DATA = Path(os.environ.get("SCRAPELAND_DATA_DIR") or Path(__file__).resolve().parent.parent / "data")
+DB_PATH = DATA / "scrapeland_yard.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS searches (
@@ -64,6 +64,9 @@ def db():
 
 def init():
     DATA.mkdir(exist_ok=True)
+    old = DATA / "sitefacefinder.db"  # the file name before the rename to Scrapeland Yard
+    if old.exists() and not DB_PATH.exists():
+        old.rename(DB_PATH)
     with db() as con:
         con.executescript(SCHEMA)
         migrate(con)

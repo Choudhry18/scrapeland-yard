@@ -121,7 +121,7 @@ def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
             httpx.Client(
                 follow_redirects=True,
                 timeout=15,
-                headers={"User-Agent": "siteFaceFinder/0.1 (+https://github.com/Choudhry18/siteFaceFinder)"},
+                headers={"User-Agent": "ScrapelandYard/0.1 (+https://github.com/Choudhry18/scrapeland-yard)"},
                 limits=httpx.Limits(max_connections=WORKERS),
             ) as client,
             ThreadPoolExecutor(WORKERS) as pool,

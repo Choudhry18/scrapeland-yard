@@ -24,7 +24,7 @@ RUN uv sync --frozen --no-dev
 COPY --chown=user . .
 
 # Download the InsightFace buffalo_l models (approximately 280 MB) into the image at build time.
-RUN python -c "from sitefacefinder import faces; faces._model()"
+RUN python -c "from scrapeland_yard import faces; faces._model()"
 
 EXPOSE 7860
-CMD ["uvicorn", "sitefacefinder.app:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["uvicorn", "scrapeland_yard.app:app", "--host", "0.0.0.0", "--port", "7860"]
