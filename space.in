@@ -1,0 +1,8 @@
+# The packages that a Hugging Face Gradio Space installs next to requirements.txt.
+# The build log of the Space shows this list. Change it when sdk_version in README.md changes.
+gradio[oauth,mcp]==6.33.0
+torch<=2.13.0
+uvicorn>=0.14.0
+websockets>=10.4
+spaces==0.52.1
+requests

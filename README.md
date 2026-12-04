@@ -83,10 +83,10 @@ The free tier has these limits:
 - Face matching runs on the CPU. It is slower than on a Mac.
 - gallery-dl cannot read browser cookies on the Space. Sites that need a login do not work.
 
-After a change to the dependencies, make `requirements.txt` again:
+The Space installs Gradio and other packages next to `requirements.txt`. `space.in` lists them. After a change to the dependencies, make `requirements.txt` again, so that its versions agree with these packages:
 
 ```sh
-uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o requirements.txt
+uv pip compile pyproject.toml space.in --python-version 3.12 --python-platform x86_64-manylinux_2_28 --no-annotate -o requirements.txt
 ```
 
 ## Tests
