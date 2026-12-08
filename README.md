@@ -18,6 +18,7 @@ Use the face search only for yourself, or for people who agree to the search.
 You need [uv](https://docs.astral.sh/uv/).
 
 ```sh
+uv run playwright install chromium   # once, for sites that add their images with JavaScript
 uv run uvicorn scrapeland_yard.app:app
 ```
 
@@ -36,6 +37,8 @@ The first face search downloads the InsightFace `buffalo_l` models (about 280 MB
 If [gallery-dl](https://github.com/mikf/gallery-dl) supports the start URL, the tool uses gallery-dl. It supports Instagram, X, Reddit, Flickr, Wikimedia Commons, and many other sites. For these sites, the page limit counts posts, and the depth has no effect.
 
 For all other sites, a built-in crawler follows links to the given depth. It collects the images from `<img>` and `og:image` tags. The crawler also runs when gallery-dl finds no images. The search page shows which source ran.
+
+Some sites add their images with JavaScript, so the plain HTML has almost no images. When a page has fewer than 2 images, the crawler opens it in a headless Chromium with [Crawl4AI](https://github.com/unclecode/crawl4ai), scrolls to the bottom, and reads the images and links again. If 5 pages in a row show nothing new in the browser, the crawler stops using the browser for that search. Without Chromium, the crawler reads plain HTML only, and the search page tells you.
 
 ### Sites that need a login
 
@@ -93,10 +96,13 @@ uv pip compile pyproject.toml space.in --python-version 3.12 --python-platform x
 
 ```sh
 uv run python -m tests.check_prompt
+uv run python -m tests.check_render   # needs Chromium
 ```
 
-## Model license
+## Credits and licenses
 
 The license of the InsightFace pretrained models permits only non-commercial use.
+
+This project uses [Crawl4AI](https://github.com/unclecode/crawl4ai) (Apache-2.0) to render pages in a browser.
 
 `docs/notes.md` has the open design questions. `GLOSSARY.md` defines the terms in the code.

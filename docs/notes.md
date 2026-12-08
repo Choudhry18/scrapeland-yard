@@ -10,7 +10,8 @@ These items are open. They are not bugs.
 ## Crawler
 
 - The crawler collects images from `<img>` tags and `og:image` tags only. Other image sources, such as CSS backgrounds, can come later.
-- The crawler fetches plain HTML. Some sites load their images with JavaScript, and gallery-dl does not support all of them. For these sites, examine a headless browser, Browserbase, or Cloudflare Browser Run.
+- The crawler renders a page in a browser only when the plain HTML has fewer than 2 images. A page with a few images in its HTML and more images from JavaScript keeps the plain result.
+- The browser does not get past bot checks such as Cloudflare challenges. The crawler skips a page that returns an error status.
 
 ## Face check
 

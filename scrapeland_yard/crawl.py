@@ -9,6 +9,9 @@ from bs4 import BeautifulSoup
 MIN_SIDE = 80  # smaller images are icons and avatars, too small for reliable matching
 SKIP_EXTENSIONS = (".svg", ".gif")
 BATCH = 12  # pages that the crawler requests together
+RENDER_BELOW = 2  # a page with fewer images than this possibly adds its images with JavaScript
+GIVE_UP = 5  # after this many renders in a row that find nothing new, the browser does not help on this site
+USER_AGENT = "ScrapelandYard/0.1 (+https://github.com/Choudhry18/scrapeland-yard)"
 
 
 def site_hosts(start_url: str) -> set[str]:
@@ -54,6 +57,11 @@ def page_images(soup: BeautifulSoup, page_url: str) -> list[str]:
     return [u for u in urls if not urlsplit(u).path.lower().endswith(SKIP_EXTENSIONS)]
 
 
+def _tags(soup: BeautifulSoup) -> int:
+    """Count the image and link tags, to compare a rendered page with its plain HTML."""
+    return len(soup.find_all(["img", "a"]))
+
+
 def fetch_page(client: httpx.Client, url: str, hosts: set[str]):
     """Return (page_url, soup), or the reason as a string when the URL is not an HTML page on the site."""
     try:
@@ -69,16 +77,38 @@ def fetch_page(client: httpx.Client, url: str, hosts: set[str]):
     return str(resp.url), BeautifulSoup(resp.text, "html.parser")
 
 
-def crawl(client: httpx.Client, pool, start_url: str, depth: int, page_limit: int, stop):
-    """Yield (page_url, image_urls) for each HTML page, one depth level at a time."""
+def crawl(client: httpx.Client, pool, start_url: str, depth: int, page_limit: int, stop, render=None):
+    """Yield (page_url, image_urls) for each HTML page, one depth level at a time.
+
+    render(url) returns (page_url, html) from a browser, or None. Without it, the crawler reads plain HTML only.
+    """
     hosts = site_hosts(start_url)
     level, seen, fetched = [start_url], {start_url}, 0
+    misses = 0  # rendered pages in a row with no more images or links than the plain HTML
+
+    def load_page(url: str):
+        """Like fetch_page. When the page has almost no images, render it in a browser and use that HTML."""
+        nonlocal misses
+        result = fetch_page(client, url, hosts)
+        if isinstance(result, str) or not render or misses >= GIVE_UP:
+            return result
+        page_url, soup = result
+        if len(page_images(soup, page_url)) >= RENDER_BELOW:
+            return result
+        rendered = render(url)
+        if not rendered or urlsplit(rendered[0]).hostname not in hosts:
+            return result
+        rendered_soup = BeautifulSoup(rendered[1], "html.parser")
+        # The threads share the count without a lock. A wrong count only renders some pages more or less.
+        misses = 0 if _tags(rendered_soup) > _tags(soup) else misses + 1
+        return rendered[0], rendered_soup
+
     for hops in range(depth + 1):
         next_level = []
         while level and fetched < page_limit and not stop.is_set():
             batch, level = level[: min(BATCH, page_limit - fetched)], level[BATCH:]
             fetched += len(batch)
-            for url, result in zip(batch, pool.map(lambda url: fetch_page(client, url, hosts), batch)):
+            for url, result in zip(batch, pool.map(load_page, batch)):
                 if isinstance(result, str):
                     if url == start_url:
                         raise RuntimeError(f"The start page could not be read: {result}.")

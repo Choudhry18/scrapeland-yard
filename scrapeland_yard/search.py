@@ -10,7 +10,8 @@ import httpx
 import numpy as np
 
 from . import db, faces, gallery, prompt
-from .crawl import MIN_SIDE, crawl
+from .crawl import MIN_SIDE, USER_AGENT, crawl
+from .render import Renderer
 
 REFERENCE_AGREEMENT = 0.35  # reference faces of one person score above this against each other
 FACE_FLOOR = 0.25  # the lowest face score that the tool keeps; the UI slider hides weaker matches
@@ -121,7 +122,7 @@ def _run(search_id: int, refs: np.ndarray | None, stop: threading.Event):
             httpx.Client(
                 follow_redirects=True,
                 timeout=15,
-                headers={"User-Agent": "ScrapelandYard/0.1 (+https://github.com/Choudhry18/scrapeland-yard)"},
+                headers={"User-Agent": USER_AGENT},
                 limits=httpx.Limits(max_connections=WORKERS),
             ) as client,
             ThreadPoolExecutor(WORKERS) as pool,
@@ -187,8 +188,18 @@ def _pages(client: httpx.Client, pool, search, stop: threading.Event):
         if found or stop.is_set():
             return
         note = f"crawler; gallery-dl found no images ({errors[-1] if errors else 'no error message'})"
-    _set_source(search["id"], note or "crawler")
-    yield from crawl(client, pool, url, search["depth"], search["page_limit"], stop)
+    source = note or "crawler"
+    _set_source(search["id"], source)
+    renderer = Renderer(USER_AGENT)
+    try:
+        yield from crawl(client, pool, url, search["depth"], search["page_limit"], stop, renderer.html)
+    finally:
+        renderer.close()
+        if renderer.error:
+            _set_source(search["id"], f"{source}; no browser for pages that need JavaScript ({renderer.error})")
+        elif renderer.pages:
+            pages = f"{renderer.pages} page" + ("s" if renderer.pages > 1 else "")
+            _set_source(search["id"], f"{source}; {pages} rendered in a browser")
 
 
 def _set_source(search_id: int, source: str):
