@@ -19,6 +19,12 @@
 <form method="post" action="/searches/{{ search.id }}/delete"><button>Delete search</button></form>
 {% endif %}
 
+<details id="tree-box">
+  <summary>Crawl tree · <span id="tree-count">0</span> pages</summary>
+  <p id="tree-empty" class="muted">No pages yet. Searches from before the crawl tree have no tree.</p>
+  <ul id="tree" class="tree"></ul>
+</details>
+
 {% for name, label, floor, cutoff in sliders %}
 <label for="{{ name }}-cutoff">{{ label }}: <span id="{{ name }}-cutoff-value"></span></label>
 <input type="range" id="{{ name }}-cutoff" data-score-name="{{ name }}" min="{{ floor }}" max="1" step="0.01" value="{{ cutoff }}">
@@ -66,10 +72,69 @@
   }
   filter();
 
+  // The crawl tree. Each page is a <details> element, and the pages that it links to go in its <ul>.
+  const tree = document.getElementById("tree");
+  const children = new Map();  // requested URL -> the <ul> of its child pages
+  const stateKey = "tree-{{ search.id }}";
+  let lastPage = 0;
+  let states = {};  // name -> open, for each section that the user opened or closed
+  try { states = JSON.parse(sessionStorage.getItem(stateKey)) || {}; } catch {}
+
+  function remember(details, name, open) {
+    details.open = states[name] ?? open;
+    details.addEventListener("toggle", () => {
+      states[name] = details.open;
+      try { sessionStorage.setItem(stateKey, JSON.stringify(states)); } catch {}
+    });
+  }
+
+  function shortUrl(url) {
+    try { const u = new URL(url); return u.pathname + u.search; } catch { return url; }
+  }
+
+  function tag(text, className) {
+    const span = document.createElement("span");
+    span.className = "tag " + (className || "");
+    span.textContent = text;
+    return span;
+  }
+
+  function addPage(page) {
+    lastPage = Math.max(lastPage, page.id);
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    const link = document.createElement("a");
+    link.href = page.page_url || page.url;
+    link.textContent = page.parent ? shortUrl(page.url) : page.url;
+    link.title = page.url;
+    summary.append(link);
+    if (page.page_url && page.page_url !== page.url) summary.append(" → " + shortUrl(page.page_url));
+    if (page.skipped) {
+      summary.append(tag("skipped: " + page.skipped, "muted"));
+    } else {
+      summary.append(tag(page.images + (page.images === 1 ? " image" : " images")));
+    }
+    if (page.rendered) summary.append(tag("rendered in a browser"));
+    if (page.matched) summary.append(tag("match", "match"));
+    const list = document.createElement("ul");
+    details.append(summary, list);
+    children.set(page.url, list);
+    remember(details, page.url, !page.parent);  // the start page is open at first
+    const item = document.createElement("li");
+    item.append(details);
+    (children.get(page.parent) || tree).append(item);
+    document.getElementById("tree-count").textContent = children.size;
+    document.getElementById("tree-empty").hidden = true;
+  }
+
+  remember(document.getElementById("tree-box"), "#box", {{ "true" if search.status == "running" else "false" }});
+  {{ pages|tojson }}.forEach(addPage);
+
   {% if search.status == "running" %}
   // Reload the page when a new match arrives or the search stops.
   setInterval(async () => {
-    const s = await (await fetch("/searches/{{ search.id }}/status")).json();
+    const s = await (await fetch(`/searches/{{ search.id }}/status?after=${lastPage}`)).json();
+    s.pages.forEach(addPage);
     document.getElementById("pages").textContent = s.pages_crawled;
     document.getElementById("images").textContent = s.images_checked;
     const sent = document.getElementById("prompt-checks");

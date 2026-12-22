@@ -77,49 +77,59 @@ def fetch_page(client: httpx.Client, url: str, hosts: set[str]):
     return str(resp.url), BeautifulSoup(resp.text, "html.parser")
 
 
-def crawl(client: httpx.Client, pool, start_url: str, depth: int, page_limit: int, stop, render=None):
+def crawl(client: httpx.Client, pool, start_url: str, depth: int, page_limit: int, stop, render=None, record=None):
     """Yield (page_url, image_urls) for each HTML page, one depth level at a time.
 
     render(url) returns (page_url, html) from a browser, or None. Without it, the crawler reads plain HTML only.
+    record(url, parent, page_url, images, rendered, skipped) gets each requested page, also the skipped pages.
+    The parent is the requested URL of the page with the link, or None for the start page.
     """
     hosts = site_hosts(start_url)
-    level, seen, fetched = [start_url], {start_url}, 0
+    level, seen, fetched = [(start_url, None)], {start_url}, 0
     misses = 0  # rendered pages in a row with no more images or links than the plain HTML
 
     def load_page(url: str):
-        """Like fetch_page. When the page has almost no images, render it in a browser and use that HTML."""
+        """Like fetch_page, and tell if the browser rendered the page.
+
+        When the page has almost no images, render it in a browser and use that HTML.
+        """
         nonlocal misses
         result = fetch_page(client, url, hosts)
         if isinstance(result, str) or not render or misses >= GIVE_UP:
-            return result
+            return result, False
         page_url, soup = result
         if len(page_images(soup, page_url)) >= RENDER_BELOW:
-            return result
+            return result, False
         rendered = render(url)
         if not rendered or urlsplit(rendered[0]).hostname not in hosts:
-            return result
+            return result, False
         rendered_soup = BeautifulSoup(rendered[1], "html.parser")
         # The threads share the count without a lock. A wrong count only renders some pages more or less.
         misses = 0 if _tags(rendered_soup) > _tags(soup) else misses + 1
-        return rendered[0], rendered_soup
+        return (rendered[0], rendered_soup), True
 
     for hops in range(depth + 1):
         next_level = []
         while level and fetched < page_limit and not stop.is_set():
             batch, level = level[: min(BATCH, page_limit - fetched)], level[BATCH:]
             fetched += len(batch)
-            for url, result in zip(batch, pool.map(load_page, batch)):
+            for (url, parent), (result, rendered) in zip(batch, pool.map(load_page, [u for u, _ in batch])):
                 if isinstance(result, str):
+                    if record:
+                        record(url, parent, None, None, False, result)
                     if url == start_url:
                         raise RuntimeError(f"The start page could not be read: {result}.")
                     continue
                 page_url, soup = result
-                yield page_url, page_images(soup, page_url)
+                images = page_images(soup, page_url)
+                if record:
+                    record(url, parent, page_url, len(images), rendered, None)
+                yield page_url, images
                 if hops < depth:
                     for a in soup.find_all("a", href=True):
                         link = urldefrag(urljoin(page_url, a["href"])).url
                         parts = urlsplit(link)
                         if parts.scheme in ("http", "https") and parts.hostname in hosts and link not in seen:
                             seen.add(link)
-                            next_level.append(link)
+                            next_level.append((link, url))
         level = next_level

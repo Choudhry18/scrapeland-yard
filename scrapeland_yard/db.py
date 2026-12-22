@@ -47,6 +47,17 @@ CREATE TABLE IF NOT EXISTS match_pages (
     page_url TEXT NOT NULL,
     PRIMARY KEY (match_id, page_url)
 );
+CREATE TABLE IF NOT EXISTS pages (  -- the crawl tree: each page that the search requested
+    id INTEGER PRIMARY KEY,
+    search_id INTEGER NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,  -- the requested URL
+    parent TEXT,  -- the requested URL of the page with the link; NULL for the start page
+    page_url TEXT,  -- the URL after redirects; NULL when the crawler skipped the page
+    images INTEGER,
+    rendered INTEGER NOT NULL DEFAULT 0,  -- 1 when the browser rendered the page
+    skipped TEXT  -- the reason when the crawler could not read the page
+);
+CREATE INDEX IF NOT EXISTS pages_of_search ON pages (search_id, id);
 """
 
 

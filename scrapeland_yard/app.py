@@ -172,21 +172,42 @@ def show_search(request: Request, search_id: int, error: str | None = None):
             " WHERE m.search_id = ? GROUP BY m.id ORDER BY m.face_score DESC, m.prompt_score DESC",
             (search_id,),
         ).fetchall()
+        pages = get_pages(con, search_id)
     sliders = []  # (score name, label, floor, cutoff) for each check of the search
     if s["face_check"]:
         sliders.append(("face", "Minimum face score", search.FACE_FLOOR, search.FACE_CUTOFF))
     if s["prompt"]:
         sliders.append(("prompt", "Minimum prompt score", search.PROMPT_FLOOR, search.PROMPT_CUTOFF))
     return templates.TemplateResponse(
-        request, "search.html", {"search": s, "matches": matches, "sliders": sliders}
+        request, "search.html", {"search": s, "matches": matches, "sliders": sliders, "pages": pages}
     )
 
 
+def get_pages(con, search_id: int, after: int = 0, limit: int = -1) -> list[dict]:
+    """Return the crawl tree rows with an id above after, oldest first. Mark the pages that show a match."""
+    matched = {
+        row[0]
+        for row in con.execute(
+            "SELECT DISTINCT p.page_url FROM match_pages p JOIN matches m ON m.id = p.match_id"
+            " WHERE m.search_id = ?",
+            (search_id,),
+        )
+    }
+    rows = con.execute(
+        "SELECT id, url, parent, page_url, images, rendered, skipped FROM pages"
+        " WHERE search_id = ? AND id > ? ORDER BY id LIMIT ?",
+        (search_id, after, limit),
+    )
+    return [{**row, "matched": row["page_url"] in matched} for row in rows]
+
+
 @app.get("/searches/{search_id}/status")
-def search_status(search_id: int):
+def search_status(search_id: int, after: int = 0):
+    """Return the counts of the search, and the crawl tree rows with an id above after."""
     with db.db() as con:
         s = get_search(con, search_id)
         count = con.execute("SELECT COUNT(*) FROM matches WHERE search_id = ?", (search_id,)).fetchone()[0]
+        pages = get_pages(con, search_id, after, 500)
     return {
         "status": s["status"],
         "pages_crawled": s["pages_crawled"],
@@ -194,6 +215,7 @@ def search_status(search_id: int):
         "prompt_checks": s["prompt_checks"],
         "source": s["source"],
         "matches": count,
+        "pages": pages,
     }
 
 

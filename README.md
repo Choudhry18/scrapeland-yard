@@ -40,6 +40,8 @@ For all other sites, a built-in crawler follows links to the given depth. It col
 
 Some sites add their images with JavaScript, so the plain HTML has almost no images. When a page has fewer than 2 images, the crawler opens it in a headless Chromium with [Crawl4AI](https://github.com/unclecode/crawl4ai), scrolls to the bottom, and reads the images and links again. If 5 pages in a row show nothing new in the browser, the crawler stops using the browser for that search. Without Chromium, the crawler reads plain HTML only, and the search page tells you.
 
+The search page shows the crawl tree: each page that the crawler requested, under the page with the link to it. The tree shows the number of images on each page and the pages with a match. It also shows the pages that the crawler skipped, with the reason, for example `HTTP 404`. During a search, the tree grows as the crawler reads more pages. For gallery-dl, the tree is a flat list of posts.
+
 ### Sites that need a login
 
 gallery-dl reads its own config file, `~/.config/gallery-dl/config.json`. Put the login cookies and the request delays there. This example reads the Instagram cookies from Chrome and waits 3 to 6 seconds between requests:

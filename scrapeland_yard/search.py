@@ -184,6 +184,8 @@ def _pages(client: httpx.Client, pool, search, stop: threading.Event):
             if not found:
                 found = True
                 _set_source(search["id"], "gallery-dl")
+            # gallery-dl does not follow links, so its pages have no parent.
+            _record_page(search["id"], page[0], None, page[0], len(page[1]), False, None)
             yield page
         if found or stop.is_set():
             return
@@ -192,7 +194,10 @@ def _pages(client: httpx.Client, pool, search, stop: threading.Event):
     _set_source(search["id"], source)
     renderer = Renderer(USER_AGENT)
     try:
-        yield from crawl(client, pool, url, search["depth"], search["page_limit"], stop, renderer.html)
+        yield from crawl(
+            client, pool, url, search["depth"], search["page_limit"], stop, renderer.html,
+            lambda *page: _record_page(search["id"], *page),
+        )
     finally:
         renderer.close()
         if renderer.error:
@@ -200,6 +205,15 @@ def _pages(client: httpx.Client, pool, search, stop: threading.Event):
         elif renderer.pages:
             pages = f"{renderer.pages} page" + ("s" if renderer.pages > 1 else "")
             _set_source(search["id"], f"{source}; {pages} rendered in a browser")
+
+
+def _record_page(search_id: int, url, parent, page_url, images, rendered, skipped):
+    with db.db() as con:
+        con.execute(
+            "INSERT INTO pages (search_id, url, parent, page_url, images, rendered, skipped)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (search_id, url, parent, page_url, images, rendered, skipped),
+        )
 
 
 def _set_source(search_id: int, source: str):
